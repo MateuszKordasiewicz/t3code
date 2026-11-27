@@ -966,7 +966,7 @@ describe("IssueService with a standalone tracker", () => {
 describe("IssueService with a project-local tracker", () => {
   const scopes = { "/w/web": "web-db", "/w/web/.worktrees/fix": "web-db", "/w/api": "api-db" };
 
-  it.effect("watches each selected Beads database once and closes the watch with its reader", () =>
+  it.effect("shares a Beads watch and keeps healthy watches active when another fails", () =>
     Effect.gen(function* () {
       const ready = yield* Deferred.make<void>();
       const changes = yield* Queue.unbounded<void>();
@@ -984,10 +984,24 @@ describe("IssueService with a project-local tracker", () => {
               Stream.unwrap(
                 Effect.sync(() => {
                   watched.push(cwd);
+                  if (cwd === "/w/api") {
+                    return Stream.fail(
+                      new IssueTrackerError({
+                        tracker: BEADS,
+                        operation: "watchChanges",
+                        reason: "failed",
+                        detail: "database is busy",
+                      }),
+                    );
+                  }
                   return Stream.fromQueue(changes).pipe(
                     Stream.ensuring(Effect.sync(() => closed.push(cwd))),
                   );
-                }).pipe(Effect.tap(() => Deferred.succeed(ready, undefined))),
+                }).pipe(
+                  Effect.tap(() =>
+                    watched.length === 2 ? Deferred.succeed(ready, undefined) : Effect.void,
+                  ),
+                ),
               ),
           }),
         ],
@@ -995,11 +1009,11 @@ describe("IssueService with a project-local tracker", () => {
       const reader = yield* service
         .subscribeRefreshes({
           state: "open",
-          includeProjectIds: ["web" as ProjectId, "web-worktree" as ProjectId],
+          includeProjectIds: ["web" as ProjectId, "web-worktree" as ProjectId, "api" as ProjectId],
         })
         .pipe(Stream.runHead, Effect.forkChild);
       yield* Deferred.await(ready);
-      expect(watched).toEqual(["/w/web"]);
+      expect(watched.toSorted()).toEqual(["/w/api", "/w/web"]);
       yield* Queue.offer(changes, undefined);
       expect(yield* Fiber.join(reader)).toEqual(Option.some(undefined));
       expect(closed).toEqual(["/w/web"]);

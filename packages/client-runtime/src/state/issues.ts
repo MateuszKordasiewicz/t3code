@@ -208,7 +208,21 @@ export function createIssueEnvironmentAtoms<R, E>(
     }: {
       readonly environmentId: EnvironmentId;
       readonly input: IssueListInput;
-    }) => listRefreshSignals({ environmentId, input }),
+    }) =>
+      listRefreshSignals({
+        environmentId,
+        input: {
+          state: "open",
+          ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+          ...(input.includeProjectIds === undefined
+            ? {}
+            : { includeProjectIds: input.includeProjectIds }),
+          ...(input.excludeProjectIds === undefined
+            ? {}
+            : { excludeProjectIds: input.excludeProjectIds }),
+          ...(input.host === undefined ? {} : { host: input.host }),
+        },
+      }),
     execute: Effect.fnUntraced(function* (
       input: IssueListInput,
     ): Effect.fn.Return<
