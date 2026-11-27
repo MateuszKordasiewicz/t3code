@@ -190,6 +190,10 @@ export function createIssueEnvironmentAtoms<R, E>(
     label: "environment-data:issues:linked-thread-refreshes",
     tag: WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes,
   });
+  const listRefreshSignals = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:issues:list-refreshes",
+    tag: WS_METHODS.issuesSubscribeRefreshes,
+  });
   const pendingListRefreshes = new WeakMap<
     AtomRegistry.AtomRegistry,
     WeakMap<Atom.Atom<unknown>, symbol>
@@ -198,6 +202,13 @@ export function createIssueEnvironmentAtoms<R, E>(
   const list = createEnvironmentQueryAtomFamily(runtime, {
     label: "environment-data:issues:list",
     staleTimeMs: 30_000,
+    refreshTrigger: ({
+      environmentId,
+      input,
+    }: {
+      readonly environmentId: EnvironmentId;
+      readonly input: IssueListInput;
+    }) => listRefreshSignals({ environmentId, input }),
     execute: Effect.fnUntraced(function* (
       input: IssueListInput,
     ): Effect.fn.Return<

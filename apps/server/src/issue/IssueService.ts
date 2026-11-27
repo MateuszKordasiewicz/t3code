@@ -5,6 +5,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import {
   IssueOperationError,
   IssueTrackerKind,
@@ -174,6 +175,7 @@ export class IssueService extends Context.Service<
   IssueService,
   {
     readonly list: (input: IssueListInput) => Effect.Effect<IssueListResult, IssueError>;
+    readonly subscribeRefreshes: (input: IssueListInput) => Stream.Stream<void>;
     readonly detail: (input: IssueRef) => Effect.Effect<IssueDetail, IssueError>;
     readonly linkMetadata: (input: IssueRef) => Effect.Effect<TrackerIssueLink, IssueError>;
     readonly comments: (
@@ -566,6 +568,35 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const subscribeRefreshes: IssueService["Service"]["subscribeRefreshes"] = (input) =>
+    Stream.unwrap(
+      listProjects({
+        projectId: input.projectId,
+        includeProjectIds: input.includeProjectIds,
+        excludeProjectIds: input.excludeProjectIds,
+      }).pipe(
+        Effect.map(({ supported }) => {
+          const watched = new Set<string>();
+          return Stream.mergeAll(
+            supported.flatMap((project) => {
+              if (input.host !== undefined && input.host.toLowerCase() !== project.host) return [];
+              if (project.api.watchChanges === undefined) return [];
+              const key = `${project.host}\u0000${project.scope}`;
+              if (watched.has(key)) return [];
+              watched.add(key);
+              return [
+                project.api
+                  .watchChanges({ cwd: project.project.workspaceRoot })
+                  .pipe(Stream.ignoreCause({ log: true })),
+              ];
+            }),
+            { concurrency: "unbounded" },
+          ).pipe(Stream.concat(Stream.never));
+        }),
+        Effect.orElseSucceed(() => Stream.never),
+      ),
+    );
+
   const toDetail = (
     project: SupportedProject & { readonly writable: boolean },
     issue: TrackerIssueDetail,
@@ -925,6 +956,7 @@ const make = Effect.gen(function* () {
 
   return IssueService.of({
     list,
+    subscribeRefreshes,
     detail: traced("detail", detail),
     linkMetadata: traced("linkMetadata", linkMetadata),
     comments: traced("comments", comments),

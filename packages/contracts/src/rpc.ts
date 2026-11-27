@@ -698,6 +698,7 @@ export const WS_METHODS = {
 
   // Issue tracking methods
   issuesList: "issues.list",
+  issuesSubscribeRefreshes: "issues.subscribeRefreshes",
   issuesDetail: "issues.detail",
   issuesCheckContinuation: "issues.checkContinuation",
   issuesComments: "issues.comments",
@@ -1445,6 +1446,13 @@ const WsIssuesListRpc = Rpc.make(WS_METHODS.issuesList, {
   payload: IssueListInput,
   success: IssueListResult,
   error: IssueRpcError,
+});
+
+const WsIssuesSubscribeRefreshesRpc = Rpc.make(WS_METHODS.issuesSubscribeRefreshes, {
+  payload: IssueListInput,
+  success: Schema.Void,
+  error: EnvironmentAuthorizationError,
+  stream: true,
 });
 
 const WsIssuesDetailRpc = Rpc.make(WS_METHODS.issuesDetail, {
@@ -2469,6 +2477,7 @@ export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthori
 
 export const WsRpcGroup = RpcGroup.make(
   WsIssuesListRpc,
+  WsIssuesSubscribeRefreshesRpc,
   WsIssuesDetailRpc,
   WsIssuesLinkedThreadsRpc,
   WsIssuesCheckContinuationRpc,
