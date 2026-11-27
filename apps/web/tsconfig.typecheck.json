@@ -4,6 +4,8 @@
     // Keep base aliases here because TypeScript replaces paths when extending a config.
     "paths": {
       "~/*": ["./src/*"],
+      "@pierre/words/core": ["./node_modules/@pierre/words/dist/core"],
+      "@pierre/words/wasm": ["./node_modules/@pierre/words/dist/words.wasm.mjs"],
       "react": ["./node_modules/@types/react/index.d.ts"],
       "react/jsx-runtime": ["./node_modules/@types/react/jsx-runtime.d.ts"],
       "react/jsx-dev-runtime": ["./node_modules/@types/react/jsx-dev-runtime.d.ts"]
