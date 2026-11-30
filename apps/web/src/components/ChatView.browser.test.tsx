@@ -181,6 +181,9 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
     { ...grouped, issues: [completed, issue] },
   ]);
   const liveTitle = "Add keyboard shortcuts to the sidebar";
+  const openState = { category: "open", name: "Open" } as const;
+  const doneState = { category: "closed", closeReason: "completed", name: "Done" } as const;
+  let currentIssueState: typeof openState | typeof doneState = openState;
   using _detail = answerRpc(WS_METHODS.issuesDetail, (input: IssueRef) => {
     const isCompleted = input.key === completed.key;
     expect(input).toEqual({ ...issueRef, key: isCompleted ? completed.key : issue.key });
@@ -188,9 +191,7 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
       ...(isCompleted ? completed : issue),
       title: isCompleted ? completed.title : liveTitle,
       author: { login: "sam", name: null, avatarUrl: null },
-      state: isCompleted
-        ? { category: "closed", closeReason: "completed", name: "Done" }
-        : { category: "open", name: "Open" },
+      state: isCompleted ? doneState : currentIssueState,
       createdAt: issue.linkedAt,
       updatedAt: issue.linkedAt,
       closedAt: null,
@@ -198,7 +199,7 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
       labels: [],
       commentCount: 3,
       projectTitle: "render",
-      writable: false,
+      writable: !isCompleted,
       capabilities: {
         create: false,
         edit: false,
@@ -212,13 +213,13 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
         search: false,
       },
       viewerPermissions: {
-        setState: false,
+        setState: !isCompleted,
         comment: false,
         edit: false,
         labels: false,
         assignees: false,
       },
-      states: [],
+      states: [openState, doneState],
       viewer: null,
       body: isCompleted
         ? ""
@@ -240,6 +241,11 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
             },
           ],
     } satisfies IssueDetail);
+  });
+  using _setState = answerRpc(WS_METHODS.issuesSetState, (input: { state: string }) => {
+    expect(input.state).toBe("Done");
+    currentIssueState = doneState;
+    return Effect.void;
   });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -305,6 +311,11 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
   await expect.element(linkedPr).not.toBeInTheDocument();
   await userEvent.click(page.getByRole("button", { name: issue.key, exact: true }));
   await vi.waitFor(() => expect(issueScroller().scrollTop).toBe(issueScrollTop));
+  await userEvent.click(page.getByRole("button", { name: "Issue state, Open" }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Done" }));
+  await expect
+    .element(page.getByRole("button", { name: `Issue ${issue.displayKey}: ${issue.title}, Done` }))
+    .toBeVisible();
   await act(() => useRightPanelStore.getState().close(scopeThreadRef(ENVIRONMENT_ID, linked.id)));
   await expect
     .element(
