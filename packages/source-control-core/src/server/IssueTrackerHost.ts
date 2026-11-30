@@ -55,6 +55,7 @@ export function asIssueTrackerAccount(
     kind: api.kind,
     capabilities: api.capabilities,
     discoverProject: discoverProject && ((input) => as(discoverProject(input))),
+    watchChanges: api.watchChanges,
     parseIssueUrl: api.parseIssueUrl,
     getViewer: (input) => as(api.getViewer(input)),
     listIssues: (input) => as(api.listIssues(input)),

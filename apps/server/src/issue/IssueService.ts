@@ -2,9 +2,12 @@
 // directory (beads), lists it beside its git host's.
 // Reads can reach other repositories on the same host. Writes must pass through requireWritable.
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
+import * as Stream from "effect/Stream";
 import {
   IssueOperationError,
   IssueTrackerKind,
@@ -174,6 +177,7 @@ export class IssueService extends Context.Service<
   IssueService,
   {
     readonly list: (input: IssueListInput) => Effect.Effect<IssueListResult, IssueError>;
+    readonly subscribeRefreshes: (input: IssueListInput) => Stream.Stream<void>;
     readonly detail: (input: IssueRef) => Effect.Effect<IssueDetail, IssueError>;
     readonly linkMetadata: (input: IssueRef) => Effect.Effect<TrackerIssueLink, IssueError>;
     readonly comments: (
@@ -566,6 +570,47 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const refreshWatchRetry = Schedule.exponential("1 second").pipe(
+    Schedule.modifyDelay(({ duration }) =>
+      Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+    ),
+  );
+
+  const subscribeRefreshes: IssueService["Service"]["subscribeRefreshes"] = (input) =>
+    Stream.unwrap(
+      listProjects({
+        projectId: input.projectId,
+        includeProjectIds: input.includeProjectIds,
+        excludeProjectIds: input.excludeProjectIds,
+      }).pipe(
+        Effect.tapError((error) =>
+          Effect.logWarning("Issue refresh project lookup failed", { error }),
+        ),
+        Effect.retry(refreshWatchRetry),
+        Effect.map(({ supported }) => {
+          const watched = new Set<string>();
+          return Stream.mergeAll(
+            supported.flatMap((project) => {
+              if (input.host !== undefined && input.host.toLowerCase() !== project.host) return [];
+              if (project.api.watchChanges === undefined) return [];
+              const key = `${project.host}\u0000${project.scope}`;
+              if (watched.has(key)) return [];
+              watched.add(key);
+              return [
+                project.api.watchChanges({ cwd: project.project.workspaceRoot }).pipe(
+                  Stream.tapError((error) =>
+                    Effect.logWarning("Issue refresh database watch failed", { error }),
+                  ),
+                  Stream.retry(refreshWatchRetry),
+                ),
+              ];
+            }),
+            { concurrency: "unbounded" },
+          ).pipe(Stream.concat(Stream.never));
+        }),
+      ),
+    ).pipe(Stream.ignoreCause({ log: true }));
+
   const toDetail = (
     project: SupportedProject & { readonly writable: boolean },
     issue: TrackerIssueDetail,
@@ -925,6 +970,7 @@ const make = Effect.gen(function* () {
 
   return IssueService.of({
     list,
+    subscribeRefreshes,
     detail: traced("detail", detail),
     linkMetadata: traced("linkMetadata", linkMetadata),
     comments: traced("comments", comments),

@@ -4,6 +4,7 @@
  */
 import * as Schema from "effect/Schema";
 import type * as Effect from "effect/Effect";
+import type * as Stream from "effect/Stream";
 import type {
   IssueState,
   IssueCandidates,
@@ -123,6 +124,11 @@ export interface IssueTrackerApi {
   readonly discoverProject?: (input: {
     readonly cwd: string;
   }) => Effect.Effect<IssueProjectDiscovery | null, IssueTrackerError>;
+
+  /** A project-local database changed; the stream lives only while a listing reads it. */
+  readonly watchChanges?: (input: {
+    readonly cwd: string;
+  }) => Stream.Stream<void, IssueTrackerError>;
 
   /** Recognises the tracker's own issue links, for a tracker whose links are not a git host's. */
   readonly parseIssueUrl?: (url: URL) => IssueLink | null;
