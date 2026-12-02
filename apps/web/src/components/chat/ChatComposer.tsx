@@ -699,9 +699,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const applyThreadModelPick = useApplyThreadModelPick();
   const composerDraft = useComposerThreadDraft(composerDraftTarget);
   const composerDraftTargetKeyRef = useRef("");
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed draft target key to a ref read by async handlers
+  const committedComposerDraftTargetRef = useRef(composerDraftTarget);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed draft target to refs read by async handlers
   useLayoutEffect(() => {
     composerDraftTargetKeyRef.current = composerDraftTargetKey;
+    committedComposerDraftTargetRef.current = composerDraftTarget;
   });
   const questionAttachmentTarget =
     pendingUserInputs[0] && activePendingProgress?.activeQuestion
@@ -2589,9 +2591,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     );
   };
   const submitCitationAndSendStable = useStableCallback(submitCitationAndSend);
-  // A question took the editor while a citation comment was
+  // A question or another thread took the editor while a citation comment was
   // unsaved. Keep the comment in the prompt that comes back afterward.
-  const saveCitationDraftToPrompt = (replacedValue: string, savedValue: string) => {
+  const saveCitationDraftToPrompt = (
+    replacedValue: string,
+    savedValue: string,
+    draftKey: string,
+  ) => {
+    if (draftKey !== composerDraftTargetKey) {
+      // The editor's layout effect runs before this component's, so the ref still holds the thread being left.
+      const previousTarget = committedComposerDraftTargetRef.current;
+      if (composerTargetKey(previousTarget) !== draftKey) return;
+      const live = resolveLiveComposerDraftTarget(previousTarget);
+      if (live === null || readComposerDraftPrompt(live) !== replacedValue) return;
+      setComposerDraftPrompt(live, savedValue);
+      return;
+    }
     if (replacedValue !== prompt) return;
     if (promptRef.current === replacedValue) promptRef.current = savedValue;
     setPrompt(savedValue);
@@ -2735,7 +2750,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerReviewComments,
     composerThreadContexts,
     attachmentTargetKey,
-    isComposerDraftTargetOpen: (key) => composerDraftTargetKeyRef.current === key,
+    isComposerDraftTargetOpen: (key) =>
+      composerMountedRef.current && composerDraftTargetKeyRef.current === key,
     composerEditorRef,
     isRevertingCheckpoint: () => isRevertingCheckpointRef.current,
     pendingThreadImportsRef,
@@ -3045,6 +3061,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       insertAttachmentReferences,
     });
 
+  const addComposerAttachmentsAndFocus = (files: File[]) => {
+    const draftKey = attachmentTargetKeyRef.current;
+    // Inserting a chip refocuses the editor after the draft renders. Intake can finish after a
+    // switch to another chat; leave that chat's focus alone.
+    void addComposerAttachments(files).then((inserted) => {
+      const sameDraft = composerMountedRef.current && attachmentTargetKeyRef.current === draftKey;
+      if (!inserted && sameDraft) focusComposer();
+    });
+  };
+
   const onComposerCommandKeyStable = useStableCallback(onComposerCommandKey);
   const isPathQueryActiveStable = useStableCallback(
     () => resolveActiveComposerTrigger().trigger?.kind === "path",
@@ -3066,6 +3092,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     draftKey: string,
   ) => {
     const bridge = window.desktopBridge;
+    let insertedAny = false;
     for (const folder of folders) {
       const path =
         folder.path === null || typeof target === "string"
@@ -3094,8 +3121,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         });
         break;
       }
+      insertedAny = true;
     }
-    focusComposer();
+    // An insert focuses the editor next frame; focusing now would write the old prompt back.
+    if (!insertedAny) focusComposer();
   };
 
   const resolveFolderTarget = () =>
@@ -3491,11 +3520,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       focusAt: (cursor: number) => {
         composerEditorRef.current?.focusAt(cursor);
       },
-      addDroppedFiles: (files: File[]) => {
-        void addComposerAttachments(files).then((inserted) => {
-          if (!inserted) focusComposer();
-        });
-      },
+      addDroppedFiles: addComposerAttachmentsAndFocus,
       attachFilesToThread: (threadRef, files) => {
         if (!composerBelongsToThread(threadRef)) return null;
         const draftKey = attachmentTargetKeyRef.current;
@@ -3948,8 +3973,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       {showComposerAttachAction ? (
         <ComposerAttachInput
           ref={composerAttachInputRef}
-          addComposerAttachments={addComposerAttachments}
-          focusComposer={focusComposer}
+          onPickFiles={addComposerAttachmentsAndFocus}
         />
       ) : null}
       <div className="relative">
@@ -4140,6 +4164,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 <ComposerContextActionsContext value={composerContextActions}>
                   <ComposerPromptEditor
                     draftKey={composerDraftTargetKey}
+                    answeringQuestion={activePendingProgress !== null}
                     // Switching threads lands focus here, so the label names the thread.
                     ariaLabel={
                       activeThread
