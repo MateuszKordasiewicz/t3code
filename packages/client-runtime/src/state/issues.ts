@@ -353,10 +353,35 @@ export function createIssueEnvironmentAtoms<R, E>(
     label: "environment-data:issues:linked-thread-refreshes",
     tag: WS_METHODS.pullRequestsSubscribeLinkedThreadRefreshes,
   });
+  const listRefreshSignals = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:issues:list-refreshes",
+    tag: WS_METHODS.issuesSubscribeRefreshes,
+  });
   type ListRequest = ReturnType<typeof request<typeof WS_METHODS.issuesList>>;
   const list = createEnvironmentQueryAtomFamily(runtime, {
     label: "environment-data:issues:list",
     staleTimeMs: 30_000,
+    refreshTrigger: ({
+      environmentId,
+      input,
+    }: {
+      readonly environmentId: EnvironmentId;
+      readonly input: IssueListInput;
+    }) =>
+      listRefreshSignals({
+        environmentId,
+        input: {
+          state: "open",
+          ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+          ...(input.includeProjectIds === undefined
+            ? {}
+            : { includeProjectIds: input.includeProjectIds }),
+          ...(input.excludeProjectIds === undefined
+            ? {}
+            : { excludeProjectIds: input.excludeProjectIds }),
+          ...(input.host === undefined ? {} : { host: input.host }),
+        },
+      }),
     execute: Effect.fnUntraced(function* (
       input: IssueListInput,
     ): Effect.fn.Return<

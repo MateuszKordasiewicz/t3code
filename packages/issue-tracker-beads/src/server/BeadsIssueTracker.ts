@@ -4,12 +4,18 @@
  * directory: bd finds the database there, including from a git worktree of the repository.
  */
 import * as Cache from "effect/Cache";
+import * as Cause from "effect/Cause";
+// @effect-diagnostics nodeBuiltinImport:off - fs.watch filters the Beads marker without polling.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as Queue from "effect/Queue";
 import {
   IssueTrackerKind,
   type IssueActor,
@@ -153,6 +159,7 @@ type BeadDetail = typeof BeadDetail.Type;
 const BeadFailure = Schema.Struct({ error: Schema.String });
 
 const decodeContext = decodeJsonResult(BeadContext);
+const decodeWhere = decodeJsonResult(Schema.Struct({ path: Schema.String }));
 const decodeRows = decodeJsonResult(Schema.Array(BeadListRow));
 const decodeDetail = decodeJsonResult(Schema.Array(BeadDetail));
 const decodeFailure = decodeJsonResult(BeadFailure);
@@ -420,6 +427,73 @@ export const make: Effect.Effect<IssueTrackerApi, never, SourceControlHost.Sourc
         ),
     });
 
+    const watchChanges: NonNullable<IssueTrackerApi["watchChanges"]> = ({ cwd }) =>
+      Stream.unwrap(
+        bd("watchChanges", cwd, ["where"]).pipe(
+          Effect.flatMap((raw) => {
+            const decoded = decodeWhere(raw);
+            return Result.isSuccess(decoded)
+              ? Effect.succeed(decoded.success.path)
+              : Effect.fail(
+                  failure("watchChanges", "failed", "bd returned an invalid database path."),
+                );
+          }),
+          Effect.map((directory) => {
+            const marker = NodePath.join(directory, "last-touched");
+            let previous: string | null = null;
+            const fingerprint = () => {
+              try {
+                const stat = NodeFS.statSync(marker, { bigint: true });
+                return `${stat.ino}:${stat.mtimeNs}:${stat.size}`;
+              } catch {
+                return null;
+              }
+            };
+            return Stream.callback<void, IssueTrackerError>(
+              (events) =>
+                Effect.acquireRelease(
+                  Effect.try({
+                    try: () => {
+                      const watcher = NodeFS.watch(directory, (_, name) => {
+                        if (name === "last-touched" || name === null)
+                          Queue.offerUnsafe(events, undefined);
+                      });
+                      watcher.on("error", (cause) =>
+                        Queue.failCauseUnsafe(
+                          events,
+                          Cause.fail(
+                            failure(
+                              "watchChanges",
+                              "failed",
+                              "The beads database watch failed.",
+                              cause,
+                            ),
+                          ),
+                        ),
+                      );
+                      watcher.on("close", () => Queue.endUnsafe(events));
+                      previous = fingerprint();
+                      return watcher;
+                    },
+                    catch: (cause) =>
+                      failure("watchChanges", "failed", "Cannot watch the beads database.", cause),
+                  }),
+                  (watcher) => Effect.sync(() => watcher.close()),
+                ),
+              { bufferSize: 1, strategy: "sliding" },
+            ).pipe(
+              Stream.debounce("100 millis"),
+              Stream.filter(() => {
+                const current = fingerprint();
+                if (current === previous) return false;
+                previous = current;
+                return true;
+              }),
+            );
+          }),
+        ),
+      );
+
     /** A project lends its directory to a scope only when bd finds that very database there. */
     const requireScope = (operation: string, cwd: string, scope: string) =>
       Cache.get(discovery, cwd).pipe(
@@ -533,6 +607,7 @@ export const make: Effect.Effect<IssueTrackerApi, never, SourceControlHost.Sourc
       kind: KIND,
       capabilities: CAPABILITIES,
       discoverProject: (input) => Cache.get(discovery, input.cwd),
+      watchChanges,
       parseIssueUrl,
       getViewer,
       listIssues,

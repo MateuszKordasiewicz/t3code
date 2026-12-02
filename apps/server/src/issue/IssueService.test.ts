@@ -1,8 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import {
   IssueListInput,
@@ -1078,6 +1082,60 @@ describe("IssueService with a standalone tracker", () => {
 
 describe("IssueService with a project-local tracker", () => {
   const scopes = { "/w/web": "web-db", "/w/web/.worktrees/fix": "web-db", "/w/api": "api-db" };
+
+  it.effect("shares a Beads watch and keeps healthy watches active when another fails", () =>
+    Effect.gen(function* () {
+      const ready = yield* Deferred.make<void>();
+      const changes = yield* Queue.unbounded<void>();
+      const watched: string[] = [];
+      const closed: string[] = [];
+      const service = yield* makeService({
+        projects: [
+          project({ id: "web" }),
+          project({ id: "web-worktree", workspaceRoot: "/w/web/.worktrees/fix" }),
+          project({ id: "api" }),
+        ],
+        trackers: [
+          fakeProjectLocalTracker(scopes, {
+            watchChanges: ({ cwd }) =>
+              Stream.unwrap(
+                Effect.sync(() => {
+                  watched.push(cwd);
+                  if (cwd === "/w/api") {
+                    return Stream.fail(
+                      new IssueTrackerError({
+                        tracker: BEADS,
+                        operation: "watchChanges",
+                        reason: "failed",
+                        detail: "database is busy",
+                      }),
+                    );
+                  }
+                  return Stream.fromQueue(changes).pipe(
+                    Stream.ensuring(Effect.sync(() => closed.push(cwd))),
+                  );
+                }).pipe(
+                  Effect.tap(() =>
+                    watched.length === 2 ? Deferred.succeed(ready, undefined) : Effect.void,
+                  ),
+                ),
+              ),
+          }),
+        ],
+      });
+      const reader = yield* service
+        .subscribeRefreshes({
+          state: "open",
+          includeProjectIds: ["web" as ProjectId, "web-worktree" as ProjectId, "api" as ProjectId],
+        })
+        .pipe(Stream.runHead, Effect.forkChild);
+      yield* Deferred.await(ready);
+      expect(watched.toSorted()).toEqual(["/w/api", "/w/web"]);
+      yield* Queue.offer(changes, undefined);
+      expect(yield* Fiber.join(reader)).toEqual(Option.some(undefined));
+      expect(closed).toEqual(["/w/web"]);
+    }),
+  );
 
   it.effect("lists a directory's tracker beside its git host, once per database", () =>
     Effect.gen(function* () {
