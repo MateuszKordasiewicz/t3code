@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type { IssueTrackerKind } from "@t3tools/contracts";
 import * as BeadsDriver from "@t3tools/issue-tracker-beads/server/driver";
+import * as JiraDriver from "@t3tools/issue-tracker-jira/server/driver";
 import * as LinearDriver from "@t3tools/issue-tracker-linear/server/driver";
 import {
   isStandaloneIssueTracker,
@@ -40,7 +41,7 @@ export function fromTrackers(
 }
 
 /** Trackers that are not a git host's own. Each signs requests with a credential from Settings. */
-const STANDALONE_TRACKERS = [LinearDriver.make];
+const STANDALONE_TRACKERS = [LinearDriver.make, JiraDriver.make];
 
 /** Trackers a project carries in its own directory. Each needs no Settings and no credential. */
 const PROJECT_LOCAL_TRACKERS = [BeadsDriver.make];
