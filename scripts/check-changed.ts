@@ -255,6 +255,205 @@ export const docReaderTests = (files: ReadonlyArray<string>) =>
     ? ["apps/server/src/cloud/ConnectReachability.test.ts"]
     : [];
 
+const TSCONFIG_FILE = /(?:^|\/)tsconfig(?:\.[^/]+)?\.json$/;
+const TsconfigDocument = Schema.fromJsonString(
+  Schema.Struct({
+    extends: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+    compilerOptions: Schema.optional(
+      Schema.Struct({
+        paths: Schema.optional(Schema.Record(Schema.String, Schema.Array(Schema.String))),
+      }),
+    ),
+  }),
+);
+const decodeTsconfigDocument = Schema.decodeEffect(TsconfigDocument);
+
+function stripJsonc(text: string): string {
+  let noComments = "";
+  let inString = false;
+  for (let i = 0; i < text.length;) {
+    const ch = text[i]!;
+    const next = text[i + 1];
+    if (inString) {
+      noComments += ch;
+      if (ch === "\\" && next !== undefined) {
+        noComments += next;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      noComments += ch;
+      i++;
+    } else if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < text.length && text[i] !== "\n") i++;
+    } else if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i += 2;
+    } else {
+      noComments += ch;
+      i++;
+    }
+  }
+  let out = "";
+  inString = false;
+  for (let i = 0; i < noComments.length;) {
+    const ch = noComments[i]!;
+    const next = noComments[i + 1];
+    if (inString) {
+      out += ch;
+      if (ch === "\\" && next !== undefined) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i++;
+    } else if (ch === ",") {
+      let j = i + 1;
+      while (j < noComments.length && /\s/.test(noComments[j]!)) j++;
+      if (noComments[j] === "}" || noComments[j] === "]") {
+        i++;
+        continue;
+      }
+      out += ch;
+      i++;
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  return out;
+}
+
+const formatTargets = (targets: ReadonlyArray<string>) =>
+  `[${targets.map((target) => `"${target}"`).join(", ")}]`;
+
+// TypeScript replaces compilerOptions.paths on extends rather than merging it, so a package's
+// tsconfig.typecheck.json override must keep every alias defined in the local config it extends.
+export const findTypecheckTsconfigPathErrors = Effect.fn(
+  "checkChanged.findTypecheckTsconfigPathErrors",
+)(function* (root: string, packages: ReadonlyArray<{ readonly dir: string }>) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const errors: Array<string> = [];
+  const relativePath = (file: string) => path.relative(root, file).replaceAll("\\", "/");
+  const normalizeTargets = (configFile: string, targets: ReadonlyArray<string>) =>
+    targets.map((target) =>
+      target.startsWith(".") ? path.resolve(path.dirname(configFile), target) : target,
+    );
+
+  const readConfig = Effect.fnUntraced(function* (file: string) {
+    const text = yield* fs
+      .readFileString(file)
+      .pipe(Effect.mapError((error) => `${relativePath(file)}: could not read (${error.message})`));
+    return yield* decodeTsconfigDocument(stripJsonc(text)).pipe(
+      Effect.mapError((error) => `${relativePath(file)}: invalid tsconfig (${error.message})`),
+    );
+  });
+
+  const resolveLocalExtends = Effect.fnUntraced(function* (fromFile: string, specifier: string) {
+    const candidate = path.resolve(path.dirname(fromFile), specifier);
+    if (yield* fs.exists(candidate)) return candidate;
+    if (!candidate.endsWith(".json") && (yield* fs.exists(`${candidate}.json`))) {
+      return `${candidate}.json`;
+    }
+    return undefined;
+  });
+
+  type InheritedPaths = {
+    readonly sourceFile: string;
+    readonly paths: Readonly<Record<string, ReadonlyArray<string>>>;
+  };
+
+  const resolveInheritedPaths = Effect.fnUntraced(function* (
+    extendsField: string | ReadonlyArray<string> | undefined,
+    fromFile: string,
+    visited: ReadonlySet<string>,
+  ): Effect.fn.Return<InheritedPaths | undefined, PlatformError.PlatformError> {
+    if (extendsField === undefined) return undefined;
+    const specifiers = typeof extendsField === "string" ? [extendsField] : extendsField;
+    let inherited: InheritedPaths | undefined;
+    for (const specifier of specifiers) {
+      if (!specifier.startsWith(".")) continue;
+      const baseFile = yield* resolveLocalExtends(fromFile, specifier);
+      if (baseFile === undefined) {
+        errors.push(`${relativePath(fromFile)}: extended tsconfig "${specifier}" does not exist`);
+        continue;
+      }
+      if (visited.has(baseFile)) continue;
+      const baseResult = yield* Effect.result(readConfig(baseFile));
+      if (baseResult._tag === "Failure") {
+        errors.push(baseResult.failure);
+        continue;
+      }
+      const baseDoc = baseResult.success;
+      if (baseDoc.compilerOptions?.paths !== undefined) {
+        inherited = { sourceFile: baseFile, paths: baseDoc.compilerOptions.paths };
+        continue;
+      }
+      const deeper = yield* resolveInheritedPaths(
+        baseDoc.extends,
+        baseFile,
+        new Set([...visited, baseFile]),
+      );
+      if (deeper !== undefined) inherited = deeper;
+    }
+    return inherited;
+  });
+
+  for (const pkg of packages) {
+    const overrideFile = path.join(root, pkg.dir, "tsconfig.typecheck.json");
+    if (!(yield* fs.exists(overrideFile))) continue;
+    const overrideResult = yield* Effect.result(readConfig(overrideFile));
+    if (overrideResult._tag === "Failure") {
+      errors.push(overrideResult.failure);
+      continue;
+    }
+    const overrideDoc = overrideResult.success;
+    const overridePaths = overrideDoc.compilerOptions?.paths;
+    if (overridePaths === undefined) continue;
+    const inherited = yield* resolveInheritedPaths(
+      overrideDoc.extends,
+      overrideFile,
+      new Set([overrideFile]),
+    );
+    if (inherited === undefined) continue;
+    for (const [alias, baseTargets] of Object.entries(inherited.paths)) {
+      const actualTargets = overridePaths[alias];
+      if (actualTargets === undefined) {
+        errors.push(
+          `${relativePath(overrideFile)}: missing compilerOptions.paths["${alias}"] from ${relativePath(inherited.sourceFile)}`,
+        );
+        continue;
+      }
+      const expectedResolved = normalizeTargets(inherited.sourceFile, baseTargets);
+      const actualResolved = normalizeTargets(overrideFile, actualTargets);
+      if (
+        expectedResolved.length !== actualResolved.length ||
+        expectedResolved.some((target, index) => target !== actualResolved[index])
+      ) {
+        errors.push(
+          `${relativePath(overrideFile)}: compilerOptions.paths["${alias}"] (${formatTargets(actualTargets)}) does not match ${relativePath(inherited.sourceFile)} (${formatTargets(baseTargets)})`,
+        );
+      }
+    }
+  }
+  return errors;
+});
+
 const checkChanged = Effect.fn("checkChanged")(function* (input: {
   readonly ref: Option.Option<string>;
   readonly concurrency: Option.Option<number>;
@@ -502,6 +701,19 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     "packages/issue-tracker-linear",
     "packages/source-control-github",
   ].filter((dir) => files.some((file) => file.startsWith(`${dir}/`)));
+  const runTypecheckTsconfigCheck = files.some((file) => TSCONFIG_FILE.test(file));
+  const checkTypecheckTsconfigPaths = findTypecheckTsconfigPathErrors(root, packages).pipe(
+    Effect.provideService(FileSystem.FileSystem, fs),
+    Effect.provideService(Path.Path, path),
+    Effect.map((errors) => ({
+      ok: errors.length === 0,
+      output:
+        errors.length === 0
+          ? ""
+          : `${errors.join("\n")}\nCopy each missing or changed base alias into tsconfig.typecheck.json (TypeScript replaces compilerOptions.paths on extends).`,
+    })),
+    Effect.catch((error) => Effect.succeed({ ok: false, output: error.message })),
+  );
   const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
   const typecheckWorkers = Math.min(concurrency, affected.length);
   const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
@@ -509,6 +721,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   const steps: Array<Step<never>> = [
     ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
+    ...(runTypecheckTsconfigCheck
+      ? [{ name: "tsconfig typecheck paths", run: checkTypecheckTsconfigPaths }]
+      : []),
     ...(present.length > 0
       ? [command("format", ["fmt", "--check", "--no-error-on-unmatched-pattern", ...present])]
       : []),

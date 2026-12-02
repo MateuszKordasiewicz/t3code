@@ -358,6 +358,8 @@ it.effect("does not re-read a file patch read while its preview was revalidating
 it.effect("keeps manual Issues refresh intent through an overlapping write", () =>
   Effect.gen(function* () {
     const requests = yield* Queue.unbounded<IssueListInput>();
+    const refreshSubscriptions = yield* Queue.unbounded<IssueListInput>();
+    const refreshSignals = yield* Queue.unbounded<void>();
     const release = yield* Deferred.make<void>();
     const answer: IssueListResult = {
       viewers: {},
@@ -373,6 +375,12 @@ it.effect("keeps manual Issues refresh intent through an overlapping write", () 
             Effect.andThen(input.refresh ? Deferred.await(release) : Effect.void),
             Effect.as(answer),
           ),
+        [WS_METHODS.issuesSubscribeRefreshes]: (input: IssueListInput) =>
+          Stream.unwrap(
+            Queue.offer(refreshSubscriptions, input).pipe(
+              Effect.as(Stream.fromQueue(refreshSignals)),
+            ),
+          ),
       },
     } as unknown as RpcSession.RpcSession;
     const { runtime } = yield* makeEnvironmentQueryHarness(Effect.void, { rpcSession });
@@ -384,6 +392,7 @@ it.effect("keeps manual Issues refresh intent through an overlapping write", () 
     } as const;
     const registry = yield* mountEnvironmentQuery(listings.atom([target]));
     expect(yield* Queue.take(requests)).toEqual({ state: "all" });
+    expect(yield* Queue.take(refreshSubscriptions)).toEqual({ state: "open" });
     yield* readEnvironmentQuery(registry, issues.list(target));
 
     listings.refresh(registry, [target], "manual");
@@ -395,6 +404,10 @@ it.effect("keeps manual Issues refresh intent through an overlapping write", () 
     yield* Deferred.succeed(release, undefined);
     yield* readEnvironmentQuery(registry, issues.list(target));
     listings.refreshEnvironment(registry, target.environmentId);
+    expect(yield* Queue.take(requests)).toEqual({ state: "all" });
+
+    yield* readEnvironmentQuery(registry, issues.list(target));
+    yield* Queue.offer(refreshSignals, undefined);
     expect(yield* Queue.take(requests)).toEqual({ state: "all" });
   }),
 );

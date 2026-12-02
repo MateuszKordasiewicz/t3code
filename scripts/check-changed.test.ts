@@ -19,6 +19,7 @@ import {
   comparisonBase,
   defaultConcurrency,
   docReaderTests,
+  findTypecheckTsconfigPathErrors,
   gitLines,
   ignoredCheckInputs,
   runSteps,
@@ -528,4 +529,74 @@ it.each(["install", "lint"])("reports a failing %s step with its output", (step)
   expect(
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);
+});
+
+it("keeps every workspace tsconfig.typecheck.json aligned with its base paths", async () => {
+  const repoRoot = NodePath.resolve(import.meta.dirname, "..");
+  const errors = await findTypecheckTsconfigPathErrors(repoRoot, readWorkspace()).pipe(
+    Effect.provide(NodeServices.layer),
+    Effect.runPromise,
+  );
+  expect(errors).toEqual([]);
+});
+
+it("fails check:changed when a tsconfig change leaves tsconfig.typecheck.json missing base paths", () => {
+  using project = launcherFixture();
+  project.write(
+    "packages/example/tsconfig.json",
+    `{
+  "compilerOptions": {
+    "paths": {
+      "~/*": ["./src/*"],
+      // Upstream alias that tsconfig.typecheck.json must preserve.
+      "@pierre/words/core": ["./node_modules/@pierre/words/dist/core"],
+      "@pierre/words/wasm": ["./node_modules/@pierre/words/dist/words.wasm.mjs"],
+    },
+  },
+}
+`,
+  );
+  project.write(
+    "packages/example/tsconfig.typecheck.json",
+    `{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // Missing @pierre/words/core and drifted @pierre/words/wasm.
+    "paths": {
+      "~/*": ["./src/*"],
+      "@pierre/words/wasm": ["./node_modules/@pierre/words/dist/other.mjs"],
+      "react": ["./node_modules/@types/react/index.d.ts"]
+    }
+  }
+}
+`,
+  );
+  const failed = project.run();
+  expect(failed.status, failed.stdout + failed.stderr).toBe(1);
+  expect(failed.stdout).toContain("FAIL  tsconfig typecheck paths");
+  expect(failed.stdout).toContain(
+    'packages/example/tsconfig.typecheck.json: missing compilerOptions.paths["@pierre/words/core"] from packages/example/tsconfig.json',
+  );
+  expect(failed.stdout).toContain(
+    'packages/example/tsconfig.typecheck.json: compilerOptions.paths["@pierre/words/wasm"]',
+  );
+
+  project.write(
+    "packages/example/tsconfig.typecheck.json",
+    `{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "~/*": ["./src/*"],
+      "@pierre/words/core": ["./node_modules/@pierre/words/dist/core"],
+      "@pierre/words/wasm": ["./node_modules/@pierre/words/dist/words.wasm.mjs"],
+      "react": ["./node_modules/@types/react/index.d.ts"]
+    }
+  }
+}
+`,
+  );
+  const passed = project.run();
+  expect(passed.status, passed.stdout + passed.stderr).toBe(0);
+  expect(passed.stdout).toContain("pass  tsconfig typecheck paths");
 });
