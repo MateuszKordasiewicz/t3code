@@ -422,7 +422,8 @@ const make = Effect.gen(function* () {
         const own = onHost.find(
           (candidate) => candidate.scope.toLowerCase() === scope.toLowerCase(),
         );
-        const served = own ?? onHost[0];
+        const served =
+          own ?? onHost.find((candidate) => candidate.api.discoverProject === undefined);
         if (served === undefined) {
           return Effect.fail(new IssueUnavailableError({ reason: "tracker-unsupported" }));
         }

@@ -1141,6 +1141,17 @@ describe("IssueService with a project-local tracker", () => {
     Effect.gen(function* () {
       const listed: string[] = [];
       const record = (tracker: IssueTrackerKind): Partial<IssueTrackerApi> => ({
+        getIssue: (input) =>
+          tracker === BEADS && scopes[input.cwd as keyof typeof scopes] !== input.scope
+            ? Effect.fail(
+                new IssueTrackerError({
+                  tracker,
+                  operation: "getIssue",
+                  reason: "not-found",
+                  detail: "This checkout does not own the requested database.",
+                }),
+              )
+            : Effect.succeed(issue(input.key)),
         listIssues: (input) =>
           Effect.sync(() => {
             listed.push(`${tracker} ${input.scope}`);
@@ -1182,6 +1193,20 @@ describe("IssueService with a project-local tracker", () => {
       ]);
       expect(result.errors).toEqual([]);
       expect(result.trackers.map(({ host }) => host).sort()).toEqual(["beads", "github.com"]);
+      const ref = {
+        projectId: "web" as ProjectId,
+        tracker: BEADS,
+        host: "beads",
+        scope: "web-db",
+        key: "t3-1",
+      };
+      const wrongProject = { ...ref, projectId: "api" as ProjectId };
+      expect(yield* Effect.result(service.detail(wrongProject))).toMatchObject({ _tag: "Failure" });
+      expect(yield* service.detail(ref)).toMatchObject({ projectId: "web", scope: "web-db" });
+      expect(
+        yield* service.detail({ ...ref, projectId: "web-worktree" as ProjectId }),
+      ).toMatchObject({ projectId: "web-worktree", scope: "web-db" });
+      expect(yield* Effect.result(service.detail(wrongProject))).toMatchObject({ _tag: "Failure" });
       expect(result.trackers).toContainEqual(
         expect.objectContaining({ tracker: "beads", host: "beads", projectCount: 3 }),
       );
