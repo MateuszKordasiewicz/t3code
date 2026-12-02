@@ -136,6 +136,7 @@ const setup = Effect.fn("test.setupIssueContinuation")(function* (state?: TaskFo
       branch,
       projectStart: { refName: "main", baseRefName: "main" },
       startFromOrigin: false,
+      projectCommands: "permitted",
     });
     return created.taskFolder;
   });

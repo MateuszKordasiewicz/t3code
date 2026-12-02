@@ -7,7 +7,12 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { issueThreadLinkTarget, issueWebUrl, resolveIssueLinkTarget } from "./issueLinks.ts";
+import {
+  issueThreadLinkTarget,
+  issueWebUrl,
+  mayContainStandaloneIssueLink,
+  resolveIssueLinkTarget,
+} from "./issueLinks.ts";
 
 const project = (id: string, repository: string, origin?: string) =>
   ({
@@ -205,5 +210,15 @@ describe("issueThreadLinkTarget", () => {
     expect(issueThreadLinkTarget({ ...reference, host: "ghe.acme.dev" }, issue).host).toBe(
       "ghe.acme.dev",
     );
+  });
+});
+
+describe("mayContainStandaloneIssueLink", () => {
+  it.each([
+    ["[issue](https://linear.app/acme/issue/WEB-17)", true],
+    ["[issue](https://LINEAR.APP/acme/issue/WEB-17)", true],
+    ["[issue](https://github.com/acme/web/issues/7)", false],
+  ])("classifies %s as %s", (text, expected) => {
+    expect(mayContainStandaloneIssueLink(text)).toBe(expected);
   });
 });

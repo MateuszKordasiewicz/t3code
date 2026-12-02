@@ -7,6 +7,7 @@ import {
   EnvironmentId,
   type FilesystemBrowseEntry,
   type IssueDetail,
+  type IssueDetailInput,
   type IssueListInput,
   type IssueListResult,
   type IssueRef,
@@ -357,6 +358,8 @@ it.effect("does not re-read a file patch read while its preview was revalidating
 it.effect("keeps manual Issues refresh intent through an overlapping write", () =>
   Effect.gen(function* () {
     const requests = yield* Queue.unbounded<IssueListInput>();
+    const refreshSubscriptions = yield* Queue.unbounded<IssueListInput>();
+    const refreshSignals = yield* Queue.unbounded<void>();
     const release = yield* Deferred.make<void>();
     const answer: IssueListResult = {
       viewers: {},
@@ -372,6 +375,12 @@ it.effect("keeps manual Issues refresh intent through an overlapping write", () 
             Effect.andThen(input.refresh ? Deferred.await(release) : Effect.void),
             Effect.as(answer),
           ),
+        [WS_METHODS.issuesSubscribeRefreshes]: (input: IssueListInput) =>
+          Stream.unwrap(
+            Queue.offer(refreshSubscriptions, input).pipe(
+              Effect.as(Stream.fromQueue(refreshSignals)),
+            ),
+          ),
       },
     } as unknown as RpcSession.RpcSession;
     const { runtime } = yield* makeEnvironmentQueryHarness(Effect.void, { rpcSession });
@@ -383,6 +392,7 @@ it.effect("keeps manual Issues refresh intent through an overlapping write", () 
     } as const;
     const registry = yield* mountEnvironmentQuery(listings.atom([target]));
     expect(yield* Queue.take(requests)).toEqual({ state: "all" });
+    expect(yield* Queue.take(refreshSubscriptions)).toEqual({ state: "open" });
     yield* readEnvironmentQuery(registry, issues.list(target));
 
     listings.refresh(registry, [target], "manual");
@@ -395,6 +405,44 @@ it.effect("keeps manual Issues refresh intent through an overlapping write", () 
     yield* readEnvironmentQuery(registry, issues.list(target));
     listings.refreshEnvironment(registry, target.environmentId);
     expect(yield* Queue.take(requests)).toEqual({ state: "all" });
+
+    yield* readEnvironmentQuery(registry, issues.list(target));
+    yield* Queue.offer(refreshSignals, undefined);
+    expect(yield* Queue.take(requests)).toEqual({ state: "all" });
+  }),
+);
+
+it.effect("asks for a fresh issue once after a manual detail refresh", () =>
+  Effect.gen(function* () {
+    const requests = yield* Queue.unbounded<IssueDetailInput>();
+    const rpcSession = {
+      client: {
+        [WS_METHODS.issuesDetail]: (input: IssueDetailInput) =>
+          Queue.offer(requests, input).pipe(
+            Effect.as({ host: "linear.app", scope: input.scope, key: input.key }),
+          ),
+      },
+    } as unknown as RpcSession.RpcSession;
+    const { runtime } = yield* makeEnvironmentQueryHarness(Effect.void, { rpcSession });
+    const issues = createIssueEnvironmentAtoms(runtime);
+    const ref = {
+      projectId: ProjectId.make("project-1"),
+      tracker: IssueTrackerKind.make("linear"),
+      scope: "WEB",
+      key: "WEB-1",
+    };
+    const atom = issues.detail({ environmentId: QUERY_ENVIRONMENT.environmentId, input: ref });
+    const registry = yield* mountEnvironmentQuery(atom);
+    expect(yield* Queue.take(requests)).toEqual(ref);
+    yield* readEnvironmentQuery(registry, atom);
+
+    issues.oweDetailRefresh(registry, atom);
+    registry.refresh(atom);
+    expect(yield* Queue.take(requests)).toEqual({ ...ref, refresh: true });
+    yield* readEnvironmentQuery(registry, atom);
+
+    registry.refresh(atom);
+    expect(yield* Queue.take(requests)).toEqual(ref);
   }),
 );
 
@@ -943,7 +991,11 @@ describe("environment query lifecycle", () => {
         cwd: "/tmp/project",
         restartIfNotRunning: true,
       };
-      const sent = { ...input, maxHistoryBytes: DEFAULT_MAX_TERMINAL_BUFFER_BYTES };
+      const sent = {
+        ...input,
+        maxHistoryBytes: DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
+        supportsSnapshotSequenceState: true,
+      };
       const atoms = createTerminalEnvironmentAtoms(harness.runtime);
       const registry = AtomRegistry.make();
       const atom = atoms.attach({ environmentId: QUERY_ENVIRONMENT.environmentId, input });

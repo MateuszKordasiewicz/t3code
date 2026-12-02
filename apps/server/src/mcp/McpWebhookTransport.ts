@@ -122,6 +122,7 @@ export const make = (hosts: ReadonlyArray<string>) => {
   return {
     check,
     allowsPlaintext: (url: URL) => allowed.has(hostOf(url)),
+    // The Undici client statically imports undici, which a single-executable cannot load.
     layerClient: NodeHttpClient.layerNodeHttpOptions({ lookup }),
   };
 };

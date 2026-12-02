@@ -529,3 +529,16 @@ it.each(["install", "lint"])("reports a failing %s step with its output", (step)
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);
 });
+
+it.each(["tsconfig.json", "tsconfig.typecheck.json"])(
+  "checks path overrides when only %s changes",
+  (config) => {
+    using project = launcherFixture();
+    project.write(`packages/example/${config}`, "{}\n");
+    const result = project.run();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(
+      project.calls().some(({ args }) => args.includes("scripts/typecheck-config.test.ts")),
+    ).toBe(true);
+  },
+);

@@ -30,10 +30,11 @@ import {
   type PullRequestFilterOption,
 } from "../pullRequest/PullRequestListFilters";
 import { pullRequestLabelColor } from "../pullRequest/pullRequestList.logic";
-
-const VISIBLE_CHOICES = 30;
-const matches = (needle: string, ...fields: ReadonlyArray<string | null | undefined>) =>
-  needle.length === 0 || fields.some((field) => field?.toLowerCase().includes(needle));
+import {
+  issueFilterAssigneeChoices,
+  issueFilterLabelChoices,
+  matchesIssueFilterQuery,
+} from "./IssueListFilterPickers.logic";
 
 type FilterProject = ProjectFaviconProject & { readonly id: ProjectId };
 
@@ -182,7 +183,9 @@ function ProjectChoices(props: {
   const gt = useGT();
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
-  const visible = props.projects.filter((project) => matches(needle, project.title));
+  const visible = props.projects.filter((project) =>
+    matchesIssueFilterQuery(needle, project.title),
+  );
   return (
     <>
       {props.projects.length > 8 ? (
@@ -230,17 +233,11 @@ function LabelChoices(props: {
   const gt = useGT();
   const [query, setQuery] = useState("");
   const known = useIssueFilterCandidates(props.scopes);
-  const needle = query.trim().toLowerCase();
-  const found = offeredIssueLabels(known.labels, props.seen).filter((label) =>
-    matches(needle, label.name, label.description),
+  const visible = issueFilterLabelChoices(
+    offeredIssueLabels(known.labels, props.seen),
+    props.value,
+    query,
   );
-  // Chosen labels lead, so one the tracker's first page lacks can still be seen and cleared.
-  const visible = [
-    ...props.value
-      .filter((name) => !found.some((label) => label.name === name))
-      .map((name) => ({ name, color: null })),
-    ...found,
-  ].slice(0, VISIBLE_CHOICES);
   return (
     <>
       <MenuSearchInput
@@ -298,14 +295,7 @@ function AssigneeChoices(props: {
   const gt = useGT();
   const [query, setQuery] = useState("");
   const known = useIssueFilterCandidates(props.scopes);
-  const needle = query.trim().toLowerCase();
-  const found = known.assignees.filter((actor) => matches(needle, actor.login, actor.name));
-  const visible = [
-    ...(props.value !== undefined && !found.some((actor) => actor.login === props.value)
-      ? [{ login: props.value, name: null }]
-      : []),
-    ...found,
-  ].slice(0, VISIBLE_CHOICES);
+  const visible = issueFilterAssigneeChoices(known.assignees, props.value, query);
   return (
     <>
       <MenuSearchInput
