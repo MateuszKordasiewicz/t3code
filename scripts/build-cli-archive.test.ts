@@ -9,7 +9,11 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { awaitCliNotarization, signMacArchiveContents } from "./build-cli-archive.ts";
+import {
+  awaitCliNotarization,
+  signMacArchiveContents,
+  stageWebClient,
+} from "./build-cli-archive.ts";
 
 const signedEnv = {
   T3CODE_CLI_MAC_SIGN_IDENTITY: "Developer ID Application: Test (TEAM)",
@@ -215,6 +219,69 @@ it.layer(NodeServices.layer)("build-cli-archive notarization", (it) => {
       ).pipe(Effect.flip);
       assert.equal(error._tag, "CliArchiveNotarizationRejectedError");
       assert.isTrue(notarySubcommands(stub.calls)[0]?.includes("--wait"));
+    }).pipe(Effect.scoped),
+  );
+});
+
+it.layer(NodeServices.layer)("build-cli-archive web staging", (it) => {
+  it.effect("stages retained assets without spending copy space on sourcemaps", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-web-" });
+      const source = path.join(root, "source");
+      const target = path.join(root, "target");
+      yield* fs.makeDirectory(path.join(source, "assets", "empty"), { recursive: true });
+      yield* fs.writeFileString(path.join(source, "index.html"), "<html>client</html>");
+      yield* fs.writeFileString(path.join(source, "assets", "app.js"), "console.log(1)");
+      yield* fs.writeFileString(path.join(source, "assets", "app.js.map"), "m".repeat(4096));
+      yield* fs.writeFileString(path.join(source, "index.html.map"), "m".repeat(4096));
+      let copiedBytes = 0;
+      const budgetFs = FileSystem.make({
+        ...fs,
+        copy: (from, to, options) =>
+          Effect.gen(function* () {
+            const info = yield* fs.stat(from);
+            const files =
+              info.type === "Directory"
+                ? (yield* fs.readDirectory(from, { recursive: true })).map((name) =>
+                    path.join(from, name),
+                  )
+                : [from];
+            for (const file of files) {
+              const stat = yield* fs.stat(file);
+              if (stat.type === "File") copiedBytes += Number(stat.size);
+            }
+            assert.isAtMost(copiedBytes, 64, "staging copy budget excludes discarded sourcemaps");
+            yield* fs.copy(from, to, options);
+          }),
+      });
+      yield* stageWebClient(source, target).pipe(
+        Effect.provideService(FileSystem.FileSystem, budgetFs),
+      );
+      assert.deepEqual((yield* fs.readDirectory(target, { recursive: true })).sort(), [
+        "assets",
+        "assets/app.js",
+        "assets/empty",
+        "index.html",
+      ]);
+      assert.equal(
+        yield* fs.readFileString(path.join(target, "index.html")),
+        "<html>client</html>",
+      );
+      assert.equal(
+        yield* fs.readFileString(path.join(target, "assets", "app.js")),
+        "console.log(1)",
+      );
+      yield* fs.writeFileString(path.join(target, "assets", "app.js"), "patched");
+      assert.equal(
+        yield* fs.readFileString(path.join(source, "assets", "app.js")),
+        "console.log(1)",
+      );
+      assert.equal(
+        (yield* fs.readFileString(path.join(source, "assets", "app.js.map"))).length,
+        4096,
+      );
     }).pipe(Effect.scoped),
   );
 });
