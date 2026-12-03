@@ -108,6 +108,46 @@ class LinuxBuildTest(unittest.TestCase):
         self.assertEqual(metadata["branch"], f"sync/azure-upstream/{self.sha}")
         subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=self.output, check=True, capture_output=True)
 
+    def test_candidate_browser_storage_ends_with_validation(self):
+        shared = self.root / ".cache/ms-playwright/shared"
+        shared.parent.mkdir(parents=True)
+        shared.write_text("keep")
+        browser_path = self.root / "browser-path"
+        for command in ("node",):
+            (self.bin / command).unlink()
+            (self.bin / command).write_text("""#!/usr/bin/env bash
+set -eu
+browsers=${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}
+printf '%s' "$browsers" > "$BROWSER_PATH_FILE"
+mkdir -p "$browsers"
+printf 'browser' > "$browsers/installed"
+exit "${BROWSER_INSTALL_EXIT:-0}"
+""")
+            (self.bin / command).chmod(0o700)
+        vp = self.root / ".vite-plus/bin/vp"
+        vp.unlink()
+        vp.write_text("""#!/usr/bin/env bash
+set -eu
+test -f "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}/installed"
+exit "${CHECK_EXIT:-0}"
+""")
+        vp.chmod(0o700)
+        for install_exit, check_exit in ((0, 0), (0, 17), (23, 0)):
+            with self.subTest(install_exit=install_exit, check_exit=check_exit):
+                result = subprocess.run(
+                    ["bash", "-c", 'source "$BUILD_SCRIPT"; check_candidate_changes'],
+                    cwd=self.source, capture_output=True, text=True,
+                    env={**self.env, "BUILD_SCRIPT": str(BUILD), "T3_SOURCE_BASE": self.sha,
+                         "T3_BUILD_TEMP_DIR": str(self.root), "BROWSER_PATH_FILE": str(browser_path),
+                         "BROWSER_INSTALL_EXIT": str(install_exit), "CHECK_EXIT": str(check_exit),
+                         "PATH": f"{vp.parent}:{self.env['PATH']}"},
+                )
+                self.assertEqual(result.returncode, install_exit or check_exit, result.stderr)
+                installed = Path(browser_path.read_text())
+                self.assertNotEqual(installed, shared.parent)
+                self.assertFalse(installed.exists(), "validation browser storage must be released")
+                self.assertEqual(shared.read_text(), "keep")
+
     def test_regular_build_failures_publish_no_artifact_or_candidate_result(self):
         for env in (
             {"BOOTSTRAP_ERROR": "Could not resolve archive.ubuntu.com"},
