@@ -309,7 +309,7 @@ function IssueGraphCard({
       )}
     >
       <span className="flex min-w-0 items-center gap-1.5">
-        <IssueStateGlyph state={entry.state} className="size-3.5" />
+        <IssueStateGlyph state={entry.state} needsHuman={entry.needsHuman} className="size-3.5" />
         <span
           className={cn(
             PULL_REQUEST_ROW_NUMBER_CLASS,

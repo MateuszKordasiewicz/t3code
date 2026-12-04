@@ -19,14 +19,25 @@ import { usePullRequestConnected } from "../pull-requests/usePullRequestConnecte
 import { issueTarget, type IssueParams } from "./issueParams";
 
 // Open and completed wear the pull request colors for open and merged; closed any other way
-// than completed is grey, because work that stopped must not look like work that finished.
-export function issueStatus(state: IssueState): {
+// than completed is grey, because work that stopped must not look like work that finished. An
+// issue waiting on a person wears the thread list's orange "My move" hand.
+export function issueStatus(
+  state: IssueState,
+  needsHuman?: boolean,
+): {
   readonly label: string;
   readonly icon: AppSymbolName;
   readonly tint: string;
   readonly text: string;
 } {
   const label = state.name;
+  if (needsHuman === true)
+    return {
+      label,
+      icon: "hand.raised",
+      tint: "accent-adaptive-orange-600-300",
+      text: "text-adaptive-orange-600-300",
+    };
   if (state.category === "open")
     return {
       label,

@@ -34,7 +34,7 @@ export function IssueDetailGhost({ seed }: { seed?: IssueListEntry | null }) {
       {seed && tracker ? (
         <>
           <PullRequestDetailTitleRow className="gap-2">
-            <IssueStateGlyph state={seed.state} />
+            <IssueStateGlyph state={seed.state} needsHuman={seed.needsHuman} />
             <span className="shrink-0 font-mono text-xs text-muted-foreground">
               {seed.displayKey}
             </span>

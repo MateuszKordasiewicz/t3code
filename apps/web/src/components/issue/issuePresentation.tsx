@@ -5,6 +5,7 @@ import {
   CircleDotDashedIcon,
   CircleDotIcon,
   CircleSlashIcon,
+  HandIcon,
   TicketIcon,
 } from "lucide-react";
 
@@ -38,7 +39,15 @@ export function issueTrackerPresentation(tracker: IssueTrackerKind | string) {
  * draft's grey, because work that stopped must not look like work that finished. The tracker's own state name is the label,
  * so a workflow tracker's "In Review" reads as itself.
  */
-export function issueStatePresentation(state: IssueState) {
+export function issueStatePresentation(state: IssueState, needsHuman?: boolean) {
+  // Waiting on a person wears the sidebar's orange "My move" hand.
+  if (needsHuman === true) {
+    return {
+      label: state.name,
+      toneClassName: "text-orange-600 dark:text-orange-300",
+      Icon: HandIcon,
+    };
+  }
   if (state.category === "open") {
     return {
       ...PULL_REQUEST_STATE_PRESENTATION.open,
@@ -60,8 +69,16 @@ export function issueStatePresentation(state: IssueState) {
   };
 }
 
-export function IssueStateGlyph({ state, className }: { state: IssueState; className?: string }) {
-  const presentation = issueStatePresentation(state);
+export function IssueStateGlyph({
+  state,
+  needsHuman,
+  className,
+}: {
+  state: IssueState;
+  needsHuman?: boolean | undefined;
+  className?: string;
+}) {
+  const presentation = issueStatePresentation(state, needsHuman);
   return (
     <Tooltip>
       {/* The list row is itself a button, so the trigger stays a span. */}
