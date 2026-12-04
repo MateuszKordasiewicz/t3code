@@ -1,15 +1,16 @@
-import type {
-  EnvironmentId,
-  IssueLabel,
-  IssueLabelCandidate,
-  IssueListCursors,
-  IssueListEntry,
-  IssueListProjectError,
-  IssueListResult,
-  IssueListSort,
-  IssueScopeRef,
-  IssueTrackerSummary,
-  SourceControlProviderKind,
+import {
+  compareNeedsHuman,
+  type EnvironmentId,
+  type IssueLabel,
+  type IssueLabelCandidate,
+  type IssueListCursors,
+  type IssueListEntry,
+  type IssueListProjectError,
+  type IssueListResult,
+  type IssueListSort,
+  type IssueScopeRef,
+  type IssueTrackerSummary,
+  type SourceControlProviderKind,
 } from "@t3tools/contracts";
 
 import { mergeIssueListPage } from "./state/issues.ts";
@@ -95,11 +96,12 @@ export function continueIssuePage(
   };
 }
 
-/** Newest first by the date the trackers were asked to sort on, so merged rows keep that order. */
+/** Issues that need a person first, then newest first by the date the trackers sorted on. */
 export function issueOrder(sort: IssueListSort) {
   const date = (issue: IssueListEntry) =>
     Date.parse(sort === "created" ? issue.createdAt : issue.updatedAt);
-  return (left: IssueListEntry, right: IssueListEntry) => date(right) - date(left);
+  return (left: IssueListEntry, right: IssueListEntry) =>
+    compareNeedsHuman(left, right) || date(right) - date(left);
 }
 
 export function groupIssues(

@@ -156,12 +156,6 @@ const MY_MOVE_STATUS_LABEL: StatusLabel = {
   className: "text-adaptive-orange-600-300",
   iconTintClassName: "accent-adaptive-orange-600-300",
 };
-const UNSORTED_STATUS_LABEL: StatusLabel = {
-  label: msg("Unsorted", { $context: "thread status: stopped, nobody said who acts next" }),
-  icon: "tray",
-  className: "text-foreground-muted",
-  iconTintClassName: "accent-foreground-muted",
-};
 
 // DM Sans has no tabular figures, so a ticking timer in it reflows the row every second.
 const TABULAR_DURATION_STYLE = {
@@ -882,13 +876,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           label: msg("Goal", { $context: "thread status, working toward a goal" }),
         }
       : workingLabel) ??
-    (triage?.kind === "my-move"
-      ? MY_MOVE_STATUS_LABEL
-      : isUnread
-        ? DONE_STATUS_LABEL
-        : triage?.kind === "unsorted"
-          ? UNSORTED_STATUS_LABEL
-          : undefined);
+    (triage?.kind === "my-move" ? MY_MOVE_STATUS_LABEL : isUnread ? DONE_STATUS_LABEL : undefined);
   const myMoveNote = triage?.kind === "my-move" ? triage.note : null;
   const statusLabel = statusEntry && {
     ...statusEntry,

@@ -12204,7 +12204,6 @@
   "f31a95961de19433": "Issue {key}: {title}, {state}",
   "2dd9d295c882ef65": "{count, plural, one {{count} verknüpftes Issue} other {{count} verknüpfte Issues}}",
   "fe365bd07ad665da": "Ich bin dran",
-  "d8e852408d33429e": "Unsortiert",
   "086d058949db0237": "Ich bin dran: {note}",
   "8cf699ae75fd8067": "Angeheftet",
   "be451f475c514b37": "Aufgeweckt-Hinweis schließen",

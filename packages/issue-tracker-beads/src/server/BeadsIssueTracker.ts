@@ -200,8 +200,18 @@ function stateName(status: string): string {
   return words.length === 0 ? "Unknown" : words[0]!.toUpperCase() + words.slice(1);
 }
 
-function toState(status: string): IssueState {
-  return { category: status === "closed" ? "closed" : "open", name: stateName(status) };
+/** A try-first slice ready to try (`in_progress` + `qa`) or a question (`open` + `human`). */
+function needsHuman(row: Pick<BeadRow, "status" | "labels">): boolean {
+  const labels = row.labels ?? [];
+  return (
+    (row.status === "in_progress" && labels.includes("qa")) ||
+    (row.status === "open" && labels.includes("human"))
+  );
+}
+
+function toState(row: Pick<BeadRow, "status" | "labels">): IssueState {
+  if (needsHuman(row)) return { category: "open", name: "Needs you" };
+  return { category: row.status === "closed" ? "closed" : "open", name: stateName(row.status) };
 }
 
 function toActor(login: string | undefined): IssueActor | null {
@@ -228,7 +238,7 @@ export function toSummary(
     title: row.title.trim() || row.id,
     url: issueUrl(scope, row.id),
     author: toActor(row.created_by),
-    state: toState(row.status),
+    state: toState(row),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     closedAt: row.closed_at ?? null,
@@ -239,6 +249,7 @@ export function toSummary(
     ...(dependsOnKeys.length > 0 ? { dependsOnKeys } : {}),
     ...(issueType ? { issueType } : {}),
     ...(priority !== undefined && Number.isInteger(priority) && priority >= 0 ? { priority } : {}),
+    ...(needsHuman(row) ? { needsHuman: true as const } : {}),
   };
 }
 
@@ -555,7 +566,12 @@ export const make: Effect.Effect<IssueTrackerApi, never, SourceControlHost.Sourc
               row.id.toLowerCase().includes(query) ||
               row.title.toLowerCase().includes(query),
           )
-          .toSorted((a, b) => b[field].localeCompare(a[field]) || a.id.localeCompare(b.id));
+          .toSorted(
+            (a, b) =>
+              Number(needsHuman(b)) - Number(needsHuman(a)) ||
+              b[field].localeCompare(a[field]) ||
+              a.id.localeCompare(b.id),
+          );
         const page = matching.slice(offset, offset + input.limit);
         const next = offset + input.limit;
         return {

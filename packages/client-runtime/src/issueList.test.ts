@@ -15,6 +15,7 @@ import {
   issueCursorsForHost,
   issueFilterScopes,
   issueLabelsSeen,
+  issueOrder,
   offeredIssueLabels,
 } from "./issueList.ts";
 
@@ -209,6 +210,34 @@ describe("offeredIssueLabels", () => {
     ).toEqual([
       { name: "ui", color: "00ff00", description: "Looks" },
       { ...bug, description: null },
+    ]);
+  });
+});
+
+describe("issueOrder", () => {
+  it("puts issues that need a person first, then newest first by the chosen date", () => {
+    const rows = [
+      entry({ key: "new", updatedAt: "2026-10-05T00:00:00.000Z" }),
+      entry({ key: "old-waiting", needsHuman: true, createdAt: "2026-09-01T00:00:00.000Z" }),
+      entry({
+        key: "waiting",
+        needsHuman: true,
+        createdAt: "2026-10-02T00:00:00.000Z",
+        updatedAt: "2026-10-02T00:00:00.000Z",
+      }),
+      entry({ key: "made", createdAt: "2026-10-03T00:00:00.000Z" }),
+    ];
+    expect(rows.toSorted(issueOrder("updated")).map((row) => row.key)).toEqual([
+      "waiting",
+      "old-waiting",
+      "new",
+      "made",
+    ]);
+    expect(rows.toSorted(issueOrder("created")).map((row) => row.key)).toEqual([
+      "waiting",
+      "old-waiting",
+      "made",
+      "new",
     ]);
   });
 });

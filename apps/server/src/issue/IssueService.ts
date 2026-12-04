@@ -14,6 +14,7 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import {
+  compareNeedsHuman,
   IssueOperationError,
   IssueTrackerKind,
   IssueUnavailableError,
@@ -649,6 +650,8 @@ const make = Effect.gen(function* () {
       return Number.isNaN(time) ? Number.NEGATIVE_INFINITY : time;
     };
     entries.sort((a, b) => {
+      const needsHuman = compareNeedsHuman(a, b);
+      if (needsHuman !== 0) return needsHuman;
       const aTime = parseSortTime(a[sortField]);
       const bTime = parseSortTime(b[sortField]);
       if (aTime !== bTime) return bTime > aTime ? 1 : -1;

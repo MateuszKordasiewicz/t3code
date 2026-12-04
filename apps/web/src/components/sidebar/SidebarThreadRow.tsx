@@ -49,7 +49,6 @@ import {
   FolderGit2Icon,
   GitBranchIcon,
   HandIcon,
-  InboxIcon,
   MessageCircleQuestionIcon,
   PinIcon,
   PinOffIcon,
@@ -579,7 +578,6 @@ const TOP_STATUS_ICONS = {
   done: CircleCheckIcon,
   woke: AlarmClockIcon,
   myMove: HandIcon,
-  unsorted: InboxIcon,
 } as const;
 
 function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: string }) {
@@ -875,15 +873,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                             icon: "done" as const,
                             className: "text-success-foreground",
                           }
-                        : triage?.kind === "unsorted"
-                          ? {
-                              label: gt("Unsorted", {
-                                $context: "thread status: stopped, nobody said who acts next",
-                              }),
-                              icon: "unsorted" as const,
-                              className: "text-muted-foreground",
-                            }
-                          : null;
+                        : null;
   const isWokeStatus = topStatus?.icon === "woke";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
