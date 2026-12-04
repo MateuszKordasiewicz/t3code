@@ -136,8 +136,16 @@ export const IssueSummary = Schema.Struct({
   issueType: Schema.optional(TrimmedNonEmptyString),
   /** 0 is highest. */
   priority: Schema.optional(NonNegativeInt),
+  /** The tracker says the issue waits on a person: a question to answer, work to try. */
+  needsHuman: Schema.optional(Schema.Literal(true)),
 });
 export type IssueSummary = typeof IssueSummary.Type;
+
+/** Listings put issues that need a person first; 0 when both or neither do. */
+export const compareNeedsHuman = (
+  a: Pick<IssueSummary, "needsHuman">,
+  b: Pick<IssueSummary, "needsHuman">,
+) => Number(b.needsHuman === true) - Number(a.needsHuman === true);
 
 export const IssueListEntry = Schema.Struct({
   ...IssueSummary.fields,
@@ -369,7 +377,7 @@ export const IssueListResult = Schema.Struct({
   /** The signed-in account per host that involvement compared against. Empty for `all`. */
   viewers: Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString),
   trackers: Schema.Array(IssueTrackerSummary),
-  /** Newest first by the requested `sort` (`updated` when absent), across every scope this answer covers. */
+  /** Issues that need a person first, then newest first by the requested `sort` (`updated` when absent), across every scope this answer covers. */
   entries: Schema.Array(IssueListEntry),
   errors: Schema.Array(IssueListProjectError),
   /** Where each scope carries on, sent straight back as `cursors`. Absent once a scope is done. */

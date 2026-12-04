@@ -164,6 +164,37 @@ describe("BeadsIssueTracker", () => {
     }),
   );
 
+  it.effect("shows a slice ready to try and an open question as Needs you, first in the list", () =>
+    Effect.gen(function* () {
+      const rows = listAll.map((row) =>
+        row.id === "demo-ku6"
+          ? { ...row, labels: ["human"] }
+          : row.id === "demo-dvm"
+            ? { ...row, status: "in_progress", labels: ["qa"] }
+            : row,
+      );
+      const beads = yield* tracker({ list: () => JSON.stringify(rows) }).api;
+      const first = yield* beads.listIssues({ ...listInput, limit: 2 });
+      assert.deepStrictEqual(
+        first.items.map((item) => [item.key, item.state.name, item.needsHuman]),
+        [
+          ["demo-dvm", "Needs you", true],
+          ["demo-ku6", "Needs you", true],
+        ],
+      );
+      // An open bead with qa is not ready to try yet, and a closed question is answered.
+      const rest = yield* beads.listIssues({ ...listInput, limit: 3, cursor: first.nextCursor! });
+      assert.deepStrictEqual(
+        rest.items.map((item) => [item.key, item.state.name, item.needsHuman]),
+        [
+          ["demo-0b4", "Deferred", undefined],
+          ["demo-ku6.1", "Open", undefined],
+          ["demo-ku6.2", "Closed", undefined],
+        ],
+      );
+    }),
+  );
+
   it.effect("passes state, label and assignee filters to bd and searches keys and titles", () =>
     Effect.gen(function* () {
       const { api, runs } = tracker({});

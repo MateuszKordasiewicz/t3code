@@ -40,7 +40,7 @@ export const IssueListRow = memo(function IssueListRow(props: {
     : props.sidebar
       ? "text-drawer-foreground-muted"
       : "text-foreground-muted";
-  const status = issueStatus(item.state);
+  const status = issueStatus(item.state, item.needsHuman);
   const threadBox = useIssueThreadStatusBox(item);
   return (
     <View style={props.sidebar ? THREAD_LIST_V2_SIDEBAR_ROW_CONTAINER_STYLE : undefined}>

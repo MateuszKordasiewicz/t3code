@@ -59,6 +59,15 @@ describe("mergeIssueListPage", () => {
     expect(mergeIssueListPage(held, page).map((row) => row.key)).toEqual(["2", "1", "9"]);
   });
 
+  it("keeps issues that need a person first when a page adds newer rows", () => {
+    const held = [entry({ key: "1", needsHuman: true })];
+    const page = [
+      entry({ key: "2", updatedAt: "2026-10-04T00:00:00.000Z" }),
+      entry({ key: "3", needsHuman: true, updatedAt: "2026-10-02T00:00:00.000Z" }),
+    ];
+    expect(mergeIssueListPage(held, page).map((row) => row.key)).toEqual(["3", "1", "2"]);
+  });
+
   it("replaces a repeated row with the page's newer words", () => {
     const held = [entry({ key: "1", title: "Old title" })];
     const page = [

@@ -524,7 +524,7 @@ export function IssueDetailPanel({
   const canReact = access.react;
   const otherStates = access.states;
   const tracker = issueTrackerPresentation(detail.tracker);
-  const currentState = issueStatePresentation(detail.state);
+  const currentState = issueStatePresentation(detail.state, detail.needsHuman);
   const webUrl = issueWebUrl(detail.url);
 
   const host = reference.host === undefined ? {} : { host: reference.host };

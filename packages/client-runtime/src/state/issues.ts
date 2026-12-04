@@ -1,4 +1,5 @@
 import {
+  compareNeedsHuman,
   WS_METHODS,
   type EnvironmentId,
   type IssueAssigneeCandidate,
@@ -43,8 +44,8 @@ export function issueEntryKey(
 /**
  * Lay a continuation page over the rows already held. A page only covers the scopes it was asked
  * to continue, so rows from other scopes stay; a row the page repeats replaces the held one, so a
- * title or state that moved between reads shows the newer words. Order stays newest-updated first,
- * which is how every tracker hands them over.
+ * title or state that moved between reads shows the newer words. Issues that need a person stay
+ * first, then newest-updated, which is how every tracker hands them over.
  */
 export function mergeIssueListPage(
   held: ReadonlyArray<IssueListEntry>,
@@ -55,7 +56,9 @@ export function mergeIssueListPage(
   const byKey = new Map<string, IssueListEntry>();
   for (const entry of held) byKey.set(issueEntryKey(entry), entry);
   for (const entry of page) byKey.set(issueEntryKey(entry), entry);
-  return [...byKey.values()].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  return [...byKey.values()].sort(
+    (a, b) => compareNeedsHuman(a, b) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
+  );
 }
 
 /** Older comments go in front: the detail carries the newest page and pages walk backwards. */

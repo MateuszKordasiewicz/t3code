@@ -55,7 +55,7 @@ function IssueRowImpl({
         onClick={() => onSelect(entry)}
         className={cn(PULL_REQUEST_ROW_CLASS, "@container/issue-row-meta px-3 py-2.5")}
       >
-        <IssueStateGlyph state={entry.state} />
+        <IssueStateGlyph state={entry.state} needsHuman={entry.needsHuman} />
         <PullRequestRowLines
           number={
             // Boxed: a key like `t3-dxh.1` otherwise reads as the title's first word.

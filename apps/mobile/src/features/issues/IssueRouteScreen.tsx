@@ -113,12 +113,13 @@ function IssueReactions(props: {
 
 function IssueStateControl(props: {
   readonly state: IssueState;
+  readonly needsHuman: boolean | undefined;
   readonly states: ReadonlyArray<IssueState>;
   readonly busy: boolean;
   readonly onMove: (state: string) => void;
 }) {
   const gt = useGT();
-  const status = issueStatus(props.state);
+  const status = issueStatus(props.state, props.needsHuman);
   const moves = props.states;
   const trigger = (
     <Pressable
@@ -270,6 +271,7 @@ function IssueIdentity(props: {
       <View className="flex-row flex-wrap items-center gap-x-4">
         <IssueStateControl
           state={issue.state}
+          needsHuman={issue.needsHuman}
           states={access?.states ?? []}
           busy={props.busy}
           onMove={props.onMove}

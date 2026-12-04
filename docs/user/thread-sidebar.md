@@ -41,8 +41,8 @@ Enable **Settings → Labs → Boring sidebar (group by project)** on web/deskto
 
 ## Sort stopped threads
 
-A thread that has stopped and that nobody has sorted shows **Unsorted** in the sidebar. Sort it
-from its menu: choose **My move…** when you need to act next, with an optional short note such
+A thread that has stopped shows no label until you sort it. Sort it from its menu: choose
+**My move…** when you need to act next, with an optional short note such
 as "try PR #49", which the row then shows. Choose **Snooze** to come back to it later, or
 **Settle thread** when it is finished. On web and desktop, `mod+shift+y` marks the open thread
 as your move. Sending the thread a new message clears its label, so its next stop needs sorting
