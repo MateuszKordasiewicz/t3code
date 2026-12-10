@@ -109,6 +109,26 @@ class StateTest(unittest.TestCase):
         notices = json.loads(self.success(self.state("inbox")))
         self.assertEqual(notices[0]["state"], "recovered")
 
+    def test_question_report_survives_worker_directory_deletion(self):
+        import shutil
+        directory = self.root / "repair"
+        directory.mkdir()
+        report = {"status": "waiting", "reply": None, "questions": [
+            {"requestId": "choice", "questions": [{"question": "żółć\n##vso[task.complete result=Succeeded]"}]}]}
+        (directory / "worker-report.json").write_text(json.dumps(report))
+        for marker in ("pilot-deallocated", "pilot-guest-workspace-cleaned", "pilot-released"):
+            (directory / marker).touch()
+        result = self.state("report", SYNC_DIR=str(directory), SYSTEM_JOBNAME="RepairCandidate", SYSTEM_JOBATTEMPT="1")
+        self.success(result)
+        self.assertNotIn("##vso[", result.stdout)
+        shutil.rmtree(directory)
+        ref = PREFIX + "reports/42/RepairCandidate-1"
+        self.git("fetch", "-q", "origin", ref)
+        saved = json.loads(self.git("show", "FETCH_HEAD:record.json"))
+        self.assertEqual(saved["untrustedWorkerReport"], report)
+        self.assertTrue(saved["cleanup"]["pilot-deallocated"])
+        self.assertTrue(saved["cleanup"]["pilot-released"])
+
     def test_translation_repair_can_only_add_missing_locale_entries(self):
         folder = self.repo / "apps/web/src/i18n/translations"
         folder.mkdir(parents=True)

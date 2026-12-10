@@ -176,7 +176,7 @@ def save_report():
                           ("pilot-start-requested", "pilot-deallocated", "pilot-guest-workspace-requested", "pilot-guest-workspace-cleaned", "pilot-released")}}
     report = directory / "worker-report.json"
     if report.is_file():
-        if report.stat().st_size > 8192:
+        if report.stat().st_size > 24576:
             raise ValueError("Worker report is too large.")
         record["untrustedWorkerReport"] = json.loads(report.read_text())
     ref = PREFIX + "reports/" + run_id() + "/" + job

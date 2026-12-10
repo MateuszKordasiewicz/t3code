@@ -23,7 +23,7 @@ VM = ("https://management.azure.com/subscriptions/59e703b0-a79b-49da-9f12-c1604e
       "/virtualMachines/t3-private-pilot")
 API = "api-version=2025-04-01"
 CHUNK = 5600
-MAX_PACK = 128 * 1024
+MAX_PACK = 512 * 1024
 SHA = r"[0-9a-f]{40}"
 BUILD_PIPELINE = 26
 BUILD_ARTIFACT = "t3-linux-server"
@@ -118,12 +118,6 @@ class Pilot:
             view = resource.get("properties", {}).get("instanceView") or {}
             state = view.get("executionState")
             channels = f"{view.get('error') or ''}\n{view.get('output') or ''}"
-            for encoded in re.findall(r"^T3_REPAIR_REPORT ([A-Za-z0-9+/=]{1,3000})$", channels, re.M):
-                report = json.loads(base64.b64decode(encoded, validate=True))
-                if (isinstance(report, dict) and set(report) == {"reply", "status"}
-                        and isinstance(report["reply"], str) and len(report["reply"]) <= 1000
-                        and isinstance(report["status"], str) and len(report["status"]) <= 40):
-                    (self.directory / "worker-report.json").write_text(json.dumps(report))
             if state == "Succeeded" and view.get("exitCode") == 0:
                 return view
             if state in {"Succeeded", "Failed", "TimedOut", "Canceled", "Cancelled"}:
@@ -317,6 +311,42 @@ def current_worker_artifact():
     return run, commit, archive_name, sums[archive_name], sums["build-info.json"]
 
 
+def collect_report(pilot, script):
+    if not pilot.guest_workspace_requested.is_file():
+        return
+    print("Retrieving the bounded worker report before guest cleanup.", flush=True)
+    result = pilot.run("report", script, 20, {
+        "T3_SYNC_NAME": pilot.name, "T3_SYNC_ACTION": "report",
+    })
+    header = (result.get("output") or "").strip()
+    if header == "T3_REPORT_NONE":
+        report = {"captureError": "No worker report was available before cleanup"}
+    else:
+        match = re.fullmatch(r"T3_REPORT_OK ([0-9a-f]{64}) ([0-9]{1,5})", header)
+        if not match or not 0 < int(match[2]) <= 24576:
+            raise RuntimeError("Invalid worker report metadata.")
+        checksum, size_text = match.groups()
+        size, payload = int(size_text), bytearray()
+        for chunk, offset in enumerate(range(0, size, CHUNK)):
+            result = pilot.run(f"report-{chunk}", script, 20, {
+                "T3_SYNC_NAME": pilot.name, "T3_SYNC_ACTION": "report-read", "T3_SYNC_PART": str(chunk),
+            })
+            for channel in ("output", "error"):
+                payload.extend(base64.b64decode((result.get(channel) or "").strip(), validate=True))
+            if len(payload) != min(offset + CHUNK, size):
+                raise RuntimeError("The pilot returned a truncated worker report.")
+        if hashlib.sha256(payload).hexdigest() != checksum:
+            raise RuntimeError("The worker report checksum does not match.")
+        try:
+            report = json.loads(payload)
+        except ValueError:
+            raise RuntimeError("The worker report is not valid JSON.") from None
+        if not isinstance(report, dict):
+            raise RuntimeError("The worker report is not an object.")
+    # Never interpolate the worker's text into Azure logging commands.
+    (pilot.directory / "worker-report.json").write_text(json.dumps(report, ensure_ascii=True))
+
+
 def collect(pilot, script, view, mode):
     lines = [line for line in (view.get("output") or "").strip().splitlines()
              if not line.startswith("T3_REPAIR_REPORT ")]
@@ -333,7 +363,7 @@ def collect(pilot, script, view, mode):
         raise RuntimeError(f"The repair exceeds the {MAX_PACK}-byte Git pack limit.")
 
     print(f"Retrieving {size} bytes for candidate {commit}.", flush=True)
-    deadline = time.monotonic() + 480
+    deadline = time.monotonic() + 1200
     pack = bytearray()
     for chunk, offset in enumerate(range(0, size, CHUNK)):
         if time.monotonic() >= deadline:
@@ -397,8 +427,17 @@ def main():
             print("Submitting the exact merge inputs to the pilot.", flush=True)
             download = download_url()
             pilot.guest_workspace_requested.touch()
-            view = pilot.run("repair", script, 1570, parameters, {"T3_SYNC_DOWNLOAD": download})
-            collect(pilot, script, view, mode)
+            try:
+                view = pilot.run("repair", script, 1570, parameters, {"T3_SYNC_DOWNLOAD": download})
+                collect(pilot, script, view, mode)
+            finally:
+                try:
+                    collect_report(pilot, script)
+                except (RuntimeError, ValueError, OSError):
+                    (directory / "worker-report.json").write_text(json.dumps({
+                        "captureError": "Worker report transfer failed; inspect this run before acting",
+                    }))
+                    raise RuntimeError("Worker report transfer failed; cleanup will still run.") from None
         except Exception:
             try:
                 pilot.cleanup(script)

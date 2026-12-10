@@ -3,24 +3,69 @@ set -euo pipefail
 umask 077
 
 emit_report() {
-  [[ -n "${directory:-}" && -f "$directory/work/turn.json" ]] || return 0
-  # Never copy provider stderr or environment data into the durable report.
-  runuser -u t3 -- timeout 5 python3 - "$directory/work/turn.json" <<'PYREPORT' || true
-import base64
+  [[ -f "$directory/work/turn.json" ]] || return 0
+  # Only public question fields are copied, never provider logs, answers or credentials.
+  if ! runuser -u t3 -- timeout 5 python3 - "$directory/work" > "$directory/worker-report.json" <<'PYREPORT'
 import json
+import sqlite3
 import sys
-with open(sys.argv[1]) as source:
-    data = json.loads(source.read(65536))
-report = {"reply": str(data.get("reply") or "")[:1000],
-          "status": str(data.get("status") or "")[:40]}
+from pathlib import Path
+
+work = Path(sys.argv[1])
+with (work / "turn.json").open() as source:
+    data = json.loads(source.read(1048576))
+report = {key: data.get(key) for key in ("threadId", "runId", "status", "reply")}
+report["questions"] = []
+try:
+    db = work / "t3-home/userdata/statev2.sqlite"
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1) as connection:
+        rows = connection.execute("""
+            SELECT substr(item.payload_json, 1, 24577) FROM orchestration_v2_projection_turn_items item
+            JOIN orchestration_v2_projection_runtime_requests request
+              ON request.runtime_request_id = json_extract(item.payload_json, '$.requestId')
+              AND request.thread_id = item.thread_id AND request.node_id = item.node_id
+            WHERE item.thread_id = ? AND item.run_id = ?
+              AND item.type = 'user_input_request' AND request.status = 'pending'
+              AND request.kind = 'user_input'
+            ORDER BY item.ordinal LIMIT 17
+        """, (data.get("threadId"), data.get("runId"))).fetchall()
+        for row, in rows:
+            item = json.loads(row)
+            questions = [{key: question[key] for key in ("id", "header", "question", "options")
+                          if key in question} for question in item["questions"]]
+            for question in questions:
+                question["options"] = [{key: option[key] for key in ("label", "description") if key in option}
+                                       for option in question.get("options", [])]
+            report["questions"].append({"requestId": item["requestId"], "questions": questions})
+        if data.get("status") == "waiting" and not report["questions"]:
+            report["captureError"] = "Worker needs input but no pending question text was found"
+        if len(rows) > 16:
+            raise ValueError("too many questions")
+except (sqlite3.Error, KeyError, TypeError, ValueError):
+    report["captureError"] = "Pending questions could not be fully captured; inspect the failed run before acting"
 encoded = json.dumps(report, ensure_ascii=True).encode()
-if len(encoded) <= 2200:
-    print("T3_REPAIR_REPORT " + base64.b64encode(encoded).decode())
+if len(encoded) > 24576:
+    encoded = json.dumps({"threadId": data.get("threadId"), "runId": data.get("runId"),
+                          "status": data.get("status"),
+                          "captureError": "Worker report exceeds the 24 KiB limit; no answer may be applied"}).encode()
+sys.stdout.buffer.write(encoded)
 PYREPORT
+  then
+    printf '%s\n' '{"captureError":"Worker question capture failed"}' > "$directory/worker-report.json"
+  fi
+}
+
+finish_failed_guest() {
+  emit_report
+  if systemctl is-active --quiet "$unit"; then
+    systemctl stop "$unit"
+  fi
+  # Retain only the bounded report until the hosted collector's cleanup runs.
+  rm -rf -- "$directory/work" "$directory/input.bundle" "$directory/input.zip" \
+    "$directory/worker.sh" "$directory/worker.log" "$directory/candidate.pack"
 }
 
 guest_error() {
-  emit_report
   printf 'T3_REPAIR_ERROR %s\n' "$*"
   exit 1
 }
@@ -41,6 +86,22 @@ case "$T3_SYNC_ACTION" in
     remove_checkout
     exit
     ;;
+  report)
+    if [[ -f "$directory/worker-report.json" ]]; then
+      read -r checksum _ < <(sha256sum "$directory/worker-report.json")
+      printf 'T3_REPORT_OK %s %s\n' "$checksum" "$(stat -c %s "$directory/worker-report.json")"
+    else
+      printf 'T3_REPORT_NONE\n'
+    fi
+    exit
+    ;;
+  report-read)
+    [[ "$T3_SYNC_PART" =~ ^[0-9]{1,2}$ ]]
+    part=$((10#$T3_SYNC_PART * 2))
+    dd if="$directory/worker-report.json" bs=2800 skip="$part" count=1 status=none | base64 -w0
+    dd if="$directory/worker-report.json" bs=2800 skip="$((part + 1))" count=1 status=none | base64 -w0 >&2
+    exit
+    ;;
   read)
     [[ "$T3_SYNC_PART" =~ ^[0-9]{1,2}$ ]]
     # Run Command retains at most 4 KiB per stream. Each half fits after Base64 encoding.
@@ -55,7 +116,7 @@ esac
 
 mountpoint -q /srv/t3
 mkdir -m 0711 "$directory"
-trap remove_checkout EXIT
+trap finish_failed_guest EXIT
 install -d -o t3 -g t3 -m 0700 "$directory/work"
 if ! python3 - "$directory" 2>/dev/null <<'PY'
 import hashlib
@@ -281,9 +342,9 @@ esac
 emit_report
 
 # Read workspace files as t3. The model controls that directory.
-runuser -u t3 -- timeout 5 head -c 131073 "$directory/work/candidate.pack" > "$directory/candidate.pack"
+runuser -u t3 -- timeout 5 head -c 524289 "$directory/work/candidate.pack" > "$directory/candidate.pack"
 size=$(stat -c %s "$directory/candidate.pack")
-((size > 0 && size <= 131072)) || guest_error 'candidate pack exceeds the transfer limit'
+((size > 0 && size <= 524288)) || guest_error 'candidate pack exceeds the transfer limit'
 commit=$(runuser -u t3 -- timeout 5 head -c 42 "$directory/work/candidate.commit")
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || guest_error 'invalid candidate id'
 if [[ "$T3_SYNC_MODE" == repair ]]; then

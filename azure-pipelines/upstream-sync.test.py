@@ -548,6 +548,7 @@ class WorkerRefreshTest(unittest.TestCase):
             (directory / "input.sha256").write_text("d" * 64)
             events = []
             refresh_output = ["Installation complete"]
+            repair_error = [False]
 
             class Pilot:
                 name = "t3-upstream-42-1"
@@ -561,6 +562,8 @@ class WorkerRefreshTest(unittest.TestCase):
 
                 def run(self, suffix, *_args):
                     events.append(suffix)
+                    if suffix == "repair" and repair_error[0]:
+                        raise RuntimeError("worker needs input")
                     return {"output": refresh_output[0] if suffix == "refresh" else ""}
 
                 def cleanup(self, _script):
@@ -581,11 +584,17 @@ class WorkerRefreshTest(unittest.TestCase):
                       )),
                       patch.object(self.vm, "download_url", return_value="https://input.example/test"),
                       patch.object(self.vm, "collect"),
+                      patch.object(self.vm, "collect_report", side_effect=lambda *_: events.append("report")),
                       patch.object(self.vm.sys, "argv", ["upstream-sync-vm.py", "repair"])):
                     self.vm.main()
 
             invoke()
-            self.assertEqual(events, ["boot", "sign", "refresh", "repair", "cleanup"])
+            self.assertEqual(events, ["boot", "sign", "refresh", "repair", "report", "cleanup"])
+            events.clear()
+            repair_error[0] = True
+            with self.assertRaisesRegex(RuntimeError, "worker needs input"):
+                invoke()
+            self.assertEqual(events, ["boot", "sign", "refresh", "repair", "report", "cleanup"])
             events.clear()
             refresh_output[0] = ""
             with self.assertRaisesRegex(RuntimeError, "did not confirm its T3 refresh"):
