@@ -436,6 +436,9 @@ def main():
             "T3_SYNC_BASE": base, "T3_SYNC_UPSTREAM": upstream, "T3_SYNC_BASELINE": baseline,
             "T3_SYNC_CHECKSUM": checksum, "T3_SYNC_MODE": mode,
         }
+        decision = directory / "decision.json"
+        if decision.is_file():
+            parameters["T3_SYNC_DECISION_SHA256"] = hashlib.sha256(decision.read_bytes()).hexdigest()
         failure = directory / "candidate-failure"
         if failure.is_file():
             parameters["T3_SYNC_FAILURE"] = failure.read_text().strip()

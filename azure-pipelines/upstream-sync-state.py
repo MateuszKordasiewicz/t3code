@@ -2,7 +2,7 @@
 """Keep repair claims and run outcomes in Azure Git, outside the disposable VM.
 
 Uses the leased-ref publication pattern proved by the standalone decision trial.
-No answers are consumed: product decisions require a separately reviewed fix.
+Question replies are handled by upstream-sync-decision.py before a gated continuation.
 """
 
 import hashlib
@@ -40,25 +40,27 @@ def checked(value, pattern):
 
 
 def read(ref):
-    checked(ref, re.escape(PREFIX) + r"(repairs/[0-9a-f]{64}|runs/[1-9][0-9]*|reports/[1-9][0-9]*/[A-Za-z0-9_-]+|receipts/[0-9a-f]{64})")
+    checked(ref, re.escape(PREFIX) + r"(repairs/[0-9a-f]{64}|runs/[1-9][0-9]*|reports/[1-9][0-9]*/[A-Za-z0-9_-]+|receipts/[0-9a-f]{64}|decisions/[0-9a-f]{64}|question-bindings/[0-9a-f]{64})")
     remote = git("ls-remote", "origin", ref).stdout.strip()
     if not remote:
         return None, None
     head = checked(remote.split()[0], SHA)
     git("fetch", "--no-tags", "origin", ref)
     size = int(git("cat-file", "-s", f"{head}:record.json").stdout)
-    if not 0 < size <= 32768:
+    if not 0 < size <= (65536 if ref.startswith(PREFIX + "decisions/") else 32768):
         raise ValueError("Invalid durable sync record size.")
     return head, json.loads(git("show", f"{head}:record.json").stdout)
 
 
-def write(ref, record, previous=None):
+def write(ref, record, previous=None, parents=()):
     payload = json.dumps(record, sort_keys=True, ensure_ascii=True) + "\n"
-    if len(payload.encode()) > 32768:
+    if len(payload.encode()) > (65536 if ref.startswith(PREFIX + "decisions/") else 32768):
         raise ValueError("Durable sync record exceeds its size limit.")
     blob = git("hash-object", "-w", "--stdin", data=payload).stdout.strip()
     tree = git("mktree", data=f"100644 blob {blob}\trecord.json\n").stdout.strip()
     args = ["-p", previous] if previous else []
+    for parent in parents:
+        args.extend(["-p", checked(parent, SHA)])
     commit = git("-c", "user.name=T3 Code upstream sync", "-c",
                  "user.email=t3code-upstream-sync@users.noreply.github.com",
                  "commit-tree", tree, *args, "-m", "Record upstream sync state").stdout.strip()
@@ -177,6 +179,9 @@ def finalize():
               "action": "Inspect the linked failed job and repair report. Resolve product choices with Mat; submit a reviewed fix on the current target. Do not retry a consumed repair claim.",
               "reports": [line.split()[1] for line in git("ls-remote", "origin", PREFIX + "reports/" + run + "/*").stdout.splitlines()],
               "recordedAt": datetime.now(timezone.utc).isoformat()}
+    decisions = os.environ.get("QUESTION_DECISIONS", "").split()
+    if decisions:
+        record["decisions"] = [PREFIX + "decisions/" + checked(value, r"[0-9a-f]{64}") for value in decisions]
     if record["replacement"]:
         checked(record["replacement"], SHA)
     ref = PREFIX + "runs/" + run
@@ -239,11 +244,27 @@ def save_report():
         record["untrustedWorkerReport"] = json.loads(report.read_text())
     ref = PREFIX + "reports/" + run_id() + "/" + job
     head, previous = read(ref)
+    parents = []
+    inputs = directory / "inputs"
+    if inputs.is_file():
+        base, upstream, candidate = inputs.read_text().splitlines()
+        trial = os.environ.get("TRIAL_TARGET", "none")
+        target = "refs/heads/main" if trial in {"", "none"} else "refs/heads/sync/azure-upstream-trial/" + trial
+        record["pins"] = identity(target, base, upstream, candidate)
+        failure = directory / "candidate-failure"
+        record["failure"] = failure.read_text().strip() if failure.is_file() else "merge-conflict"
+        parents = [candidate]
     if head and previous != record:
         raise RuntimeError("A different repair report is already recorded.")
     if not head:
-        write(ref, record)
+        write(ref, record, parents=parents)
     print(f"Persisted repair report and cleanup evidence at {ref}.")
+    if parents:
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name("upstream-sync-decision.py")), "create", ref],
+                                check=True, text=True, capture_output=True)
+        decision = result.stdout.strip()
+        if re.fullmatch(r"[0-9a-f]{64}", decision):
+            print(f"##vso[task.setvariable variable=decision;isOutput=true]{decision}")
 
 
 def verify_translations(baseline, replacement):

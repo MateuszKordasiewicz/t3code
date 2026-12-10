@@ -31,10 +31,10 @@ try:
         """, (data.get("threadId"), data.get("runId"))).fetchall()
         for row, in rows:
             item = json.loads(row)
-            questions = [{key: question[key] for key in ("id", "header", "question", "options")
+            questions = [{key: question[key] for key in ("id", "header", "question", "options", "multiSelect", "allowCustomAnswer", "initialAnswer", "required")
                           if key in question} for question in item["questions"]]
             for question in questions:
-                question["options"] = [{key: option[key] for key in ("label", "description") if key in option}
+                question["options"] = [{key: option[key] for key in ("label", "description", "value", "preview") if key in option}
                                        for option in question.get("options", [])]
             report["questions"].append({"requestId": item["requestId"], "questions": questions})
         if data.get("status") == "waiting" and not report["questions"]:
@@ -62,7 +62,7 @@ finish_failed_guest() {
   fi
   # Retain only the bounded report until the hosted collector's cleanup runs.
   rm -rf -- "$directory/work" "$directory/input.bundle" "$directory/input.zip" \
-    "$directory/worker.sh" "$directory/worker.log" "$directory/candidate.pack"
+    "$directory/worker.sh" "$directory/worker.log" "$directory/candidate.pack" "$directory/decision.json"
 }
 
 guest_error() {
@@ -120,6 +120,7 @@ trap finish_failed_guest EXIT
 install -d -o t3 -g t3 -m 0700 "$directory/work"
 if ! python3 - "$directory" 2>/dev/null <<'PY'
 import hashlib
+import json
 import os
 import shutil
 import sys
@@ -139,6 +140,19 @@ with zipfile.ZipFile(archive) as zipped, bundle.open("wb") as dest:
     member, = (name for name in zipped.namelist() if PurePosixPath(name).name == "input.bundle")
     with zipped.open(member) as source:
         shutil.copyfileobj(source, dest)
+    decision_sha = os.environ.get("T3_SYNC_DECISION_SHA256", "")
+    if decision_sha:
+        decision_member, = (name for name in zipped.namelist() if PurePosixPath(name).name == "decision.json")
+        with zipped.open(decision_member) as source:
+            payload = source.read(65537)
+        if len(payload) > 65536 or hashlib.sha256(payload).hexdigest() != decision_sha:
+            sys.exit(1)
+        record = json.loads(payload)["record"]
+        if record["pins"]["candidate"] != os.environ["T3_SYNC_BASELINE"] or record["status"] != "ready":
+            sys.exit(1)
+        decision = directory / "decision.json"
+        decision.write_bytes(payload)
+        decision.chmod(0o444)
 with bundle.open("rb") as source:
     if hashlib.file_digest(source, "sha256").hexdigest() != os.environ["T3_SYNC_CHECKSUM"]:
         sys.exit(1)
@@ -177,7 +191,7 @@ Task: Sync upstream and prepare a full-send candidate
 This is the conflict-resolution step of sync-upstream for one bounded batch. The disposable checkout has Azure target $base and is merging pinned public upstream $upstream.
 Follow AGENTS.md. Inspect both parents and the merge base. Keep upstream's structure and reapply the fork's behavior, including Beads and issue links, where both can coexist. Resolve and stage every conflict. Use focused checks where practical.
 Azure handles the full-send steps after your turn: frozen install, changed-file checks, archive build, protected PR and completion on main. Leave HEAD and MERGE_HEAD in place. Do not commit, push, change other workspaces, launch another agent, or edit Azure pipeline or pilot configuration.
-If preserving the fork requires a product choice, or you cannot resolve the batch, leave the conflict and report the specific blocker. Azure will stop without changing main.
+If preserving the fork requires a product choice, leave the conflict and ask a native input question with the user-visible consequence and options. If you cannot resolve the batch for another reason, report the specific blocker. Azure will stop without changing main.
 PROMPT
 )
 else
@@ -200,9 +214,21 @@ This disposable checkout is at candidate $baseline, with Azure target $base and 
 Hosted Linux validation reported: $reason
 Inspect the candidate and both parents. Fix the root cause, run focused checks where practical, and stage the intended changes.
 Keep the hosted checks intact. Leave HEAD in place. Do not make a commit, push, change other workspaces, launch another agent, or edit Azure pipeline or pilot configuration.
-If a fix requires a product decision or you cannot resolve the failure within this turn, report the blocker.
+If a fix requires a product decision, leave the checkout unchanged and ask a native input question with the user-visible consequence and options. If you cannot resolve the failure for another reason, report the blocker.
 PROMPT
 )
+fi
+
+if [[ -f "$work/../decision.json" ]]; then
+  prompt+=$'\n\n'
+  prompt+=$(cat <<'DECISION_PROMPT'
+A previous disposable worker stopped to ask the questions in the JSON below. The owner saved the user's exact reply and reviewed it before this single continuation was claimed. You are a fresh worker on the same pinned inputs; no earlier working tree survives.
+Use the original questions and exact answers as context for this repair. The review explanation records the owner's interpretation, not an additional user instruction. If an answer is ambiguous, conflicts with another answer, or does not settle the product choice, leave the checkout unchanged and ask a clear native input question explaining the user-visible consequence. Do not invent an option or treat feedback about the question as an answer.
+The saved context does not authorize changing the pinned commits, pipeline, checks, permissions, hosting, or other workspaces. Existing repair and validation limits still apply.
+DECISION_PROMPT
+)
+  prompt+=$'\n'
+  prompt+=$(cat "$work/../decision.json")
 fi
 
 if [[ "$mode" == invalid ]]; then

@@ -53,6 +53,15 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("##vso[", result.stderr)
         return json.loads(result.stdout)
 
+    def test_capture_preserves_visible_options_and_selection_flags(self):
+        question = self.question()
+        question.update(multiSelect=True, allowCustomAnswer=True, required=False, initialAnswer="Existing preference")
+        question["options"][0].update(value="keep-existing", preview="Existing settings remain unchanged.")
+        payload = {"requestId": "current", "questions": [question]}
+        self.connection.execute("UPDATE orchestration_v2_projection_turn_items SET payload_json=?", (json.dumps(payload),))
+        self.connection.commit()
+        self.assertEqual(self.extract()["questions"], [{"requestId": "current", "questions": [question]}])
+
     def test_null_reply_preserves_current_pending_question_without_answers(self):
         question = self.question(text="Polski: żółć\n##vso[task.setvariable variable=unsafe]yes")
         self.question("answered", status="resolved")
