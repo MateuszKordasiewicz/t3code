@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent
 
@@ -96,7 +97,9 @@ class ReportTest(unittest.TestCase):
             directory = self.work
             name = "t3-upstream-42-1"
             guest_workspace_requested = marker
-            def run(_self, suffix, script, seconds, parameters):
+            def run(_self, suffix, script, seconds, parameters, *, observation_seconds):
+                self.assertEqual(seconds, 20)
+                self.assertEqual(observation_seconds, 120)
                 if suffix == "report":
                     return {"output": f"T3_REPORT_OK {hashlib.sha256(payload).hexdigest()} {len(payload)}"}
                 offset = int(parameters["T3_SYNC_PART"]) * vm.CHUNK
@@ -107,6 +110,109 @@ class ReportTest(unittest.TestCase):
             vm.collect_report(Pilot(), "guest")
         self.assertNotIn("##vso[", output.getvalue())
         self.assertEqual(json.loads((self.work / "worker-report.json").read_text())["questions"][0]["questions"], [question])
+
+    def test_report_observation_allows_arm_handoff_without_resubmitting(self):
+        spec = importlib.util.spec_from_file_location("vm", ROOT / "upstream-sync-vm.py")
+        vm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vm)
+        for ready_after in (64, 1000):
+            with self.subTest(ready_after=ready_after):
+                with patch.object(vm.subprocess, "check_output", return_value="test"):
+                    pilot = vm.Pilot(self.work, "t3-upstream-42-1")
+                pilot.guest_workspace_requested.touch()
+                clock, calls = [0], []
+                def sleep(seconds):
+                    clock[0] += seconds
+                def api(path, method="GET", body=None, **kwargs):
+                    calls.append(method)
+                    if method == "PUT":
+                        self.assertEqual(body["properties"]["timeoutInSeconds"], 20)
+                    if method == "GET":
+                        view = {"executionState": "Running"}
+                        if clock[0] >= ready_after:
+                            view = {"executionState": "Succeeded", "exitCode": 0, "output": "T3_REPORT_NONE"}
+                        return {"properties": {"instanceView": view}}
+                    return {}
+                with (patch.object(pilot, "api", side_effect=api),
+                      patch.object(vm.time, "monotonic", side_effect=lambda: clock[0]),
+                      patch.object(vm.time, "sleep", side_effect=sleep)):
+                    if ready_after == 64:
+                        vm.collect_report(pilot, "read-only report")
+                        self.assertEqual(clock[0], 64)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "Timed out waiting for pilot command report"):
+                            vm.collect_report(pilot, "read-only report")
+                        self.assertEqual(clock[0], 120)
+                self.assertEqual(calls.count("PUT"), 1)
+                self.assertEqual(calls[-1], "DELETE")
+                self.assertIn("t3-upstream-42-1-report", pilot.commands.read_text())
+
+    def test_transfer_failure_preserves_both_safe_causes_before_cleanup(self):
+        spec = importlib.util.spec_from_file_location("vm", ROOT / "upstream-sync-vm.py")
+        vm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vm)
+        marker = self.work / "workspace-requested"
+        marker.touch()
+        class Pilot:
+            directory = self.work
+            name = "t3-upstream-42-1"
+            guest_workspace_requested = marker
+            def run(_self, suffix, *args, **kwargs):
+                if suffix == "repair":
+                    raise RuntimeError("Pilot command repair ended with Failed: untrusted\n##vso[task.complete result=Succeeded]")
+                raise RuntimeError("Timed out waiting for pilot command report.")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(RuntimeError) as failure:
+            vm.repair_and_collect(Pilot(), "guest", {}, "download", "repair")
+        report = json.loads((self.work / "worker-report.json").read_text())
+        self.assertEqual(report["hostFailure"]["stage"], "report-transfer")
+        self.assertEqual(report["hostFailure"]["cause"], "Timed out waiting for pilot command report.")
+        self.assertIn("repair ended with Failed", report["hostFailure"]["repairCause"])
+        self.assertIn("Earlier repair failure", str(failure.exception))
+        for text in (str(failure.exception), output.getvalue(), json.dumps(report)):
+            self.assertNotIn("##vso[", text)
+            self.assertNotIn("untrusted", text)
+        self.assertEqual(vm.safe_failure(RuntimeError("secret\n##vso[unsafe]")),
+                         "Host operation failed without a recognized safe diagnostic.")
+
+    def test_successful_report_collection_preserves_original_repair_failure(self):
+        spec = importlib.util.spec_from_file_location("vm", ROOT / "upstream-sync-vm.py")
+        vm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vm)
+        marker = self.work / "workspace-requested"
+        marker.touch()
+        original = RuntimeError("Pilot command repair ended with Failed: needs input.")
+        class Pilot:
+            directory = self.work
+            name = "t3-upstream-42-1"
+            guest_workspace_requested = marker
+            def run(_self, suffix, *args, **kwargs):
+                if suffix == "repair":
+                    raise original
+                return {"output": "T3_REPORT_NONE"}
+        with self.assertRaises(RuntimeError) as failure:
+            vm.repair_and_collect(Pilot(), "guest", {}, "download", "repair")
+        self.assertIs(failure.exception, original)
+        self.assertIn("No worker report", json.loads((self.work / "worker-report.json").read_text())["captureError"])
+
+    def test_candidate_validation_cause_survives_report_timeout(self):
+        spec = importlib.util.spec_from_file_location("vm", ROOT / "upstream-sync-vm.py")
+        vm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vm)
+        marker = self.work / "workspace-requested"
+        marker.touch()
+        class Pilot:
+            directory = self.work
+            name = "t3-upstream-42-1"
+            guest_workspace_requested = marker
+            def run(_self, suffix, *args, **kwargs):
+                if suffix == "repair":
+                    return {"output": "T3_TURN worker run\ninvalid metadata"}
+                raise RuntimeError("Timed out waiting for pilot command report.")
+        with self.assertRaisesRegex(RuntimeError, "Earlier repair failure: The pilot did not return candidate metadata"):
+            vm.repair_and_collect(Pilot(), "guest", {}, "download", "repair")
+        report = json.loads((self.work / "worker-report.json").read_text())
+        self.assertEqual(report["hostFailure"]["repairCause"], "The pilot did not return candidate metadata.")
 
     def test_candidate_transfer_accepts_measured_locale_size_and_rejects_over_limit(self):
         spec = importlib.util.spec_from_file_location("vm", ROOT / "upstream-sync-vm.py")
