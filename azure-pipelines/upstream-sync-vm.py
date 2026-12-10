@@ -29,6 +29,14 @@ BUILD_PIPELINE = 26
 BUILD_ARTIFACT = "t3-linux-server"
 
 
+class AzureResponseError(RuntimeError):
+    """The request may have been accepted despite an unusable response."""
+
+
+class AzureHttpError(RuntimeError):
+    """Azure explicitly rejected the request."""
+
+
 def request(url, token, method="GET", body=None, missing_ok=False, timeout=25):
     headers = {"Authorization": f"Bearer {token}"}
     if body is not None:
@@ -42,9 +50,11 @@ def request(url, token, method="GET", body=None, missing_ok=False, timeout=25):
     except urllib.error.HTTPError as error:
         if missing_ok and error.code == 404:
             return None
-        raise RuntimeError(f"Azure returned HTTP {error.code} for {method}.") from None
+        if error.code == 408 or error.code >= 500:
+            raise AzureResponseError(f"Azure returned HTTP {error.code} for {method}.") from None
+        raise AzureHttpError(f"Azure returned HTTP {error.code} for {method}.") from None
     except (OSError, ValueError) as error:
-        raise RuntimeError(f"Azure {method} did not return a usable response ({type(error).__name__}).") from None
+        raise AzureResponseError(f"Azure {method} did not return a usable response ({type(error).__name__}).") from None
 
 
 def wait_for(description, seconds, check):
@@ -100,6 +110,7 @@ class Pilot:
     def run(self, suffix, script, seconds, parameters, protected=None):
         name = f"{self.name}-{suffix}"
         path = f"runCommands/{name}"
+        unconfirmed = self.directory / f"{name}.unconfirmed"
         with self.commands.open("a") as stream:
             print(name, file=stream)
         body = {
@@ -114,7 +125,10 @@ class Pilot:
             },
         }
         def finished():
-            resource = self.api(path, expand=True)
+            resource = self.api(path, expand=True, missing_ok=True)
+            if resource is None:
+                return None
+            unconfirmed.unlink(missing_ok=True)
             view = resource.get("properties", {}).get("instanceView") or {}
             state = view.get("executionState")
             channels = f"{view.get('error') or ''}\n{view.get('output') or ''}"
@@ -128,13 +142,25 @@ class Pilot:
             return None
 
         try:
-            self.api(path, "PUT", body)
+            # Persist before submission so interrupted clients also retain ambiguous ownership.
+            unconfirmed.touch()
+            try:
+                self.api(path, "PUT", body)
+            except AzureResponseError:
+                # ARM can accept the original PUT after its response times out.
+                print(f"Unconfirmed submission of pilot command {suffix}; observing the same command without resubmitting.", flush=True)
+            except AzureHttpError:
+                unconfirmed.unlink(missing_ok=True)
+                raise
+            else:
+                unconfirmed.unlink(missing_ok=True)
             return wait_for(f"pilot command {suffix}", seconds + 35, finished)
         finally:
-            try:
-                self.api(path, "DELETE", missing_ok=True, timeout=5)
-            except RuntimeError as error:
-                print(f"Will retry deletion of {name} during cleanup. {error}", flush=True)
+            if not unconfirmed.exists():
+                try:
+                    self.api(path, "DELETE", missing_ok=True, timeout=5)
+                except RuntimeError as error:
+                    print(f"Will retry deletion of {name} during cleanup. {error}", flush=True)
 
     def drain_commands(self, seconds):
         if not self.commands.exists():
@@ -148,11 +174,15 @@ class Pilot:
                 if remaining <= 0:
                     break
                 path = f"runCommands/{name}"
+                unconfirmed = self.directory / f"{name}.unconfirmed"
                 try:
                     resource = self.api(path, missing_ok=True, timeout=min(5, remaining))
                     if resource is None:
-                        pending.remove(name)
-                    elif name not in requested and resource.get("properties", {}).get("provisioningState") != "Deleting":
+                        if not unconfirmed.exists():
+                            pending.remove(name)
+                        continue
+                    unconfirmed.unlink(missing_ok=True)
+                    if name not in requested and resource.get("properties", {}).get("provisioningState") != "Deleting":
                         remaining = deadline - time.monotonic()
                         if remaining > 0:
                             self.api(path, "DELETE", missing_ok=True, timeout=min(5, remaining))

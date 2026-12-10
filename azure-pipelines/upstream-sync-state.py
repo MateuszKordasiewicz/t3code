@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -99,6 +100,59 @@ def claim(target, base, upstream, candidate, failure):
     print(f"Reserved the single repair for {candidate}; durable record {ref}.")
 
 
+def failure_detail(run, statuses, category):
+    stage = next((name for name, result in statuses.items() if result in {"Failed", "Canceled"}), "validate")
+    detail = {"stage": stage, "cause": f"Hosted {stage} job {statuses[stage].lower() or 'did not complete'}; inspect its log.",
+              "evidenceUrl": run_url(run), "capture": "unavailable"}
+    if stage == "validate" and category and category != "passed":
+        detail["cause"] = f"Candidate validation reported {category}; inspect the failed job."
+    token = os.environ.get("SYSTEM_ACCESSTOKEN", "")
+    if not token:
+        return detail
+    url = f"https://dev.azure.com/Instablinds/t3code/_apis/build/builds/{run}/timeline?api-version=7.1"
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            payload = response.read(262145)
+        if len(payload) > 262144:
+            return detail
+        records = json.loads(payload)["records"]
+        names = {"prepare": "Prepare", "validate": "Validate", "repair": "RepairCandidate",
+                 "replacement": "ValidateReplacement", "pr": "OpenPullRequest"}
+        job = next(record for record in records if record.get("type") == "Job" and
+                   record.get("identifier", "").startswith(f"UpstreamSync.{names[stage]}."))
+        tasks = sorted((record for record in records if record.get("type") == "Task" and
+                        record.get("parentId") == job["id"] and record.get("result") in {"failed", "canceled"}),
+                       key=lambda record: record["order"])
+        if not tasks:
+            return detail
+        task = tasks[0]
+        job_id, task_id = (checked(item["id"], r"[0-9a-f-]{36}") for item in (job, task))
+        detail["evidenceUrl"] += f"&view=logs&j={job_id}&t={task_id}"
+        detail["capture"] = "task-log"
+        # Timeline issues can include worker text or secrets. Persist only known host diagnostics.
+        for issue in task.get("issues") or []:
+            message = issue.get("message", "")
+            if len(message) > 256:
+                continue
+            if re.fullmatch(r"Azure (GET|PUT|POST|DELETE) did not return a usable response \((TimeoutError|URLError|JSONDecodeError|ConnectionResetError|RemoteDisconnected)\)\.", message):
+                detail["cause"] = message
+                if message.startswith(("Azure PUT ", "Azure POST ")):
+                    detail["cause"] += " Request acceptance is unknown; do not resubmit blindly."
+            elif re.fullmatch(r"Azure returned HTTP [1-5][0-9]{2} for (GET|PUT|POST|DELETE)\.", message):
+                detail["cause"] = message
+            elif re.fullmatch(r"Timed out waiting for pilot command (repair|refresh|cleanup|part-[0-9]{1,3}|report(?:-[0-9]{1,3})?)\.", message):
+                detail["cause"] = message + " No command was resubmitted."
+            else:
+                continue
+            detail["capture"] = "host-diagnostic"
+            break
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        # Failure reporting must still survive an unavailable Azure timeline.
+        pass
+    return detail
+
+
 def finalize():
     run = run_id()
     statuses = {name: os.environ.get("RESULT_" + name.upper(), "") for name in
@@ -127,6 +181,10 @@ def finalize():
         checked(record["replacement"], SHA)
     ref = PREFIX + "runs/" + run
     head, previous = read(ref)
+    if head and "failureDetail" in previous:
+        record["failureDetail"] = previous["failureDetail"]
+    elif not head and state == "failed":
+        record["failureDetail"] = failure_detail(run, statuses, failure)
     if head:
         # A retry of the finalizer must not rewrite an earlier run outcome.
         compare = lambda item: {k: v for k, v in item.items() if k != "recordedAt"}

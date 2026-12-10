@@ -1,9 +1,13 @@
 """Exercise durable state across independent processes and disposable Git clients."""
 import json
+import importlib.util
+import io
 import os
 import subprocess
 import tempfile
 import unittest
+import urllib.request
+from unittest.mock import patch
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("upstream-sync-state.py").resolve()
@@ -11,6 +15,12 @@ PREFIX = "refs/heads/sync/azure-upstream-control/"
 
 
 class StateTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("upstream_sync_state", SCRIPT)
+        cls.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.module)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="t3-sync-state-")
         self.addCleanup(temp.cleanup)
@@ -146,6 +156,75 @@ class StateTest(unittest.TestCase):
         bad = self.state("verify-translations", baseline, self.git("rev-parse", "HEAD").strip())
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("existing entries", bad.stderr)
+
+    def test_prevalidation_timeout_cause_survives_teardown_and_is_immutable(self):
+        job_id, task_id = "bd639b04-dc14-5fa7-827d-3577fb6957be", "58f179c0-4dab-5599-07db-55dc14b44f2c"
+        timeline = {"records": [
+            {"type": "Job", "id": job_id, "identifier": "UpstreamSync.Prepare.__default"},
+            {"type": "Task", "id": task_id, "parentId": job_id, "order": 6, "result": "failed",
+             "issues": [{"message": "Azure PUT did not return a usable response (TimeoutError)."},
+                        {"message": "##vso[task.complete result=Succeeded] secret-token"}]}]}
+        environment = {**self.env, "SYSTEM_ACCESSTOKEN": "test-token", "RESULT_PREPARE": "Failed",
+                       "RESULT_VALIDATE": "Skipped", "VALIDATION_FAILURE": ""}
+        previous_cwd = os.getcwd()
+        self.addCleanup(os.chdir, previous_cwd)
+        os.chdir(self.repo)
+        with (patch.dict(os.environ, environment),
+              patch.object(urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(timeline).encode())) as fetch):
+            with self.assertRaisesRegex(RuntimeError, "Upstream sync stopped"):
+                self.module.finalize()
+        self.git("fetch", "-q", "origin", PREFIX + "runs/42")
+        head = self.git("rev-parse", "FETCH_HEAD").strip()
+        record = json.loads(self.git("show", "FETCH_HEAD:record.json"))
+        self.assertIn("failureDetail", record)
+        self.assertEqual(fetch.call_args.kwargs["timeout"], 10)
+        detail = record["failureDetail"]
+        self.assertEqual(detail["stage"], "prepare")
+        self.assertEqual(detail["capture"], "host-diagnostic")
+        self.assertIn("TimeoutError", detail["cause"])
+        self.assertIn("acceptance is unknown", detail["cause"])
+        self.assertEqual(detail["evidenceUrl"], f"https://dev.azure.com/Instablinds/t3code/_build/results?buildId=42&view=logs&j={job_id}&t={task_id}")
+        self.assertNotIn("secret", json.dumps(record))
+        self.assertNotIn("##", json.dumps(record))
+        with patch.dict(os.environ, environment), patch.object(self.module.urllib.request, "urlopen") as fetch:
+            with self.assertRaisesRegex(RuntimeError, "Upstream sync stopped"):
+                self.module.finalize()
+            fetch.assert_not_called()
+        self.assertEqual(self.git("ls-remote", "origin", PREFIX + "runs/42").split()[0], head)
+        fresh = self.root / "fresh-reader"
+        self.git("clone", "-q", str(self.origin), str(fresh))
+        self.repo = fresh
+        notices = json.loads(self.success(self.state("inbox")))
+        self.assertEqual(notices[0]["record"]["failureDetail"], detail)
+
+    def test_failure_details_remain_safe_when_timeline_is_unavailable_or_untrusted(self):
+        statuses = {"prepare": "Failed"}
+        with patch.dict(os.environ, {"SYSTEM_ACCESSTOKEN": "test"}):
+            for response in (TimeoutError("secret"), io.BytesIO(b"x" * 262145)):
+                with patch.object(self.module.urllib.request, "urlopen", side_effect=response if isinstance(response, Exception) else None,
+                                  return_value=response):
+                    detail = self.module.failure_detail("42", statuses, "")
+                self.assertEqual(detail["capture"], "unavailable")
+                self.assertIn("prepare", detail["cause"])
+                self.assertNotIn("secret", json.dumps(detail))
+            timeline = {"records": [
+                {"type": "Job", "id": "a" * 36, "identifier": "UpstreamSync.Prepare.__default"},
+                {"type": "Task", "id": "b" * 36, "parentId": "a" * 36, "order": 1, "result": "failed",
+                 "issues": [{"message": "Azure PUT did not return a usable response (TimeoutError).\n##vso[secret]"}]}]}
+            with patch.object(self.module.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(timeline).encode())):
+                detail = self.module.failure_detail("42", statuses, "")
+            self.assertEqual(detail["capture"], "task-log")
+            self.assertNotIn("##", json.dumps(detail))
+            self.assertNotIn("secret", json.dumps(detail))
+
+    def test_later_stage_failure_does_not_reuse_initial_validation_cause(self):
+        with patch.dict(os.environ, {"SYSTEM_ACCESSTOKEN": ""}):
+            for stage in ("repair", "replacement"):
+                detail = self.module.failure_detail("42", {"prepare": "Succeeded", "validate": "Succeeded", stage: "Failed"},
+                                                    "dependency-lockfile")
+                self.assertEqual(detail["stage"], stage)
+                self.assertIn(f"Hosted {stage} job failed", detail["cause"])
+                self.assertNotIn("dependency-lockfile", detail["cause"])
 
 
 if __name__ == "__main__":

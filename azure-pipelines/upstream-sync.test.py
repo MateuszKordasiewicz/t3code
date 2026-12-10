@@ -473,6 +473,77 @@ class WorkerRefreshTest(unittest.TestCase):
         cls.vm = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.vm)
 
+    def test_late_put_acceptance_is_observed_without_resubmitting(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            with patch.object(self.vm.subprocess, "check_output", return_value="test"):
+                pilot = self.vm.Pilot(Path(scratch), "t3-upstream-42-1")
+            view = {"executionState": "Succeeded", "exitCode": 0, "output": "part bytes"}
+            responses = iter([None, {"properties": {"instanceView": view}}])
+            calls = []
+
+            def api(path, method="GET", body=None, **kwargs):
+                calls.append((path, method))
+                if method == "PUT":
+                    with patch.object(self.vm.urllib.request, "urlopen", side_effect=TimeoutError("secret")):
+                        return self.vm.request("https://management.azure.com/test", "token", method, body)
+                if method == "GET":
+                    self.assertTrue(kwargs["missing_ok"])
+                    return next(responses)
+                return {}
+
+            with patch.object(pilot, "api", side_effect=api), patch.object(self.vm.time, "sleep"):
+                self.assertEqual(pilot.run("part-1", "read-only pack slice", 20, {}), view)
+            self.assertEqual([method for _, method in calls], ["PUT", "GET", "GET", "DELETE"])
+            self.assertEqual({path for path, _ in calls}, {"runCommands/t3-upstream-42-1-part-1"})
+
+    def test_unconfirmed_command_has_a_deadline_and_remains_owned_for_cleanup(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            with patch.object(self.vm.subprocess, "check_output", return_value="test"):
+                pilot = self.vm.Pilot(Path(scratch), "t3-upstream-42-1")
+            with (patch.object(pilot, "api", side_effect=[self.vm.AzureResponseError("unconfirmed"), None]) as api,
+                  patch.object(self.vm.time, "monotonic", side_effect=[0, 1, 60]),
+                  patch.object(self.vm.time, "sleep")):
+                with self.assertRaisesRegex(RuntimeError, "Timed out waiting for pilot command repair"):
+                    pilot.run("repair", "mutating worker", 20, {})
+            self.assertEqual([call.args[1] if len(call.args) > 1 else "GET" for call in api.call_args_list],
+                             ["PUT", "GET"])
+            self.assertEqual(pilot.commands.read_text(), "t3-upstream-42-1-repair\n")
+            marker = Path(scratch) / "t3-upstream-42-1-repair.unconfirmed"
+            self.assertTrue(marker.is_file())
+            # A fresh cleanup process must not interpret transient 404 as deletion.
+            with patch.object(self.vm.subprocess, "check_output", return_value="test"):
+                cleanup = self.vm.Pilot(Path(scratch), "t3-upstream-42-1")
+            with (patch.object(cleanup, "api", return_value=None),
+                  patch.object(self.vm.time, "monotonic", side_effect=[0, 1, 2, 3, 61]),
+                  patch.object(self.vm.time, "sleep")):
+                with self.assertRaisesRegex(RuntimeError, "Could not verify Run Command deletion"):
+                    cleanup.drain_commands(60)
+            self.assertTrue(marker.is_file())
+            self.assertEqual(cleanup.commands.read_text(), "t3-upstream-42-1-repair\n")
+            with (patch.object(cleanup, "api", side_effect=[None, {"properties": {}}, {}, None]) as api,
+                  patch.object(self.vm.time, "sleep")):
+                cleanup.drain_commands(60)
+            self.assertEqual([call.args[1] if len(call.args) > 1 else "GET" for call in api.call_args_list],
+                             ["GET", "GET", "DELETE", "GET"])
+            self.assertFalse(marker.exists())
+            self.assertEqual(cleanup.commands.read_text(), "")
+
+    def test_rejected_put_is_not_reconciled_as_an_accepted_command(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            with patch.object(self.vm.subprocess, "check_output", return_value="test"):
+                pilot = self.vm.Pilot(Path(scratch), "t3-upstream-42-1")
+            with patch.object(pilot, "api", side_effect=[self.vm.AzureHttpError("Azure returned HTTP 403 for PUT."), {}]) as api:
+                with self.assertRaisesRegex(RuntimeError, "HTTP 403"):
+                    pilot.run("repair", "unused", 20, {})
+            self.assertEqual([call.args[1] for call in api.call_args_list], ["PUT", "DELETE"])
+
+    def test_gateway_errors_do_not_prove_a_put_was_rejected(self):
+        for status, expected in ((403, self.vm.AzureHttpError), (408, self.vm.AzureResponseError), (503, self.vm.AzureResponseError)):
+            error = self.vm.urllib.error.HTTPError("https://management.azure.com/test", status, "secret", {}, None)
+            with patch.object(self.vm.urllib.request, "urlopen", side_effect=error):
+                with self.assertRaisesRegex(expected, f"Azure returned HTTP {status} for PUT"):
+                    self.vm.request("https://management.azure.com/test", "token", "PUT", {})
+
     def test_pilot_artifact_is_a_verified_successful_main_build(self):
         archive = b"verified T3 archive"
         info = {
