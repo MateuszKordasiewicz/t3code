@@ -54,6 +54,10 @@ class DecisionTest(fixture.StateTest):
             self.connection.execute("UPDATE orchestration_v2_projection_runtime_requests SET status='resolved' WHERE runtime_request_id=?", (self.native_request,))
         self.native_request = "native-request-" + str(self.connection.execute("SELECT count(*) FROM orchestration_v2_projection_runtime_requests").fetchone()[0])
         questions = [{"id": "native-q", **{k: v for k, v in q.items() if k != "key"}} for q in self.saved()["presentation"]]
+        # CodexAdapterV2 substitutes the label when its native option description is absent.
+        for question in questions:
+            for option in question["options"]:
+                option.setdefault("description", option["label"])
         item = {"requestId": self.native_request, "questions": questions}
         self.connection.execute("INSERT INTO orchestration_v2_projection_runtime_requests VALUES(?,?,?,?,?,?)",
                                 (self.native_request, "owner", self.native_request, "user_input", "pending", json.dumps({"status": "pending"})))
@@ -186,6 +190,22 @@ class DecisionTest(fixture.StateTest):
         self.success(self.review(answer_hash))
         self.success(self.decision("prepare", self.identifier, str(self.directory)))
         self.assertEqual(json.loads((self.directory / "decision.json").read_text())["record"]["replies"][-1]["answers"], {"q0": selected})
+
+    def test_redundant_native_description_is_not_repeated_in_presentation(self):
+        self.question["options"][0]["description"] = self.question["options"][0]["label"]
+        report = {"status": "waiting", "questions": [{"requestId": "native-default", "questions": [self.question]}]}
+        (self.directory / "worker-report.json").write_text(json.dumps(report))
+        self.success(self.state("report", BUILD_BUILDID="48", SYSTEM_JOBNAME="Prepare", SYSTEM_JOBATTEMPT="1"))
+        for line in self.git("ls-remote", "origin", fixture.PREFIX + "decisions/*").splitlines():
+            identifier = line.split()[1].rsplit("/", 1)[1]
+            record = json.loads(self.success(self.decision("show", identifier)))
+            if record["run"] == "48":
+                self.identifier = identifier
+        self.ask_native()
+        saved = self.saved()
+        self.assertEqual(saved["presentation"][0]["options"][0]["label"], "Preserve preferences")
+        self.assertEqual(saved["questions"][0]["options"][0]["description"], "Preserve preferences")
+        self.success(self.answer("Preserve preferences"))
 
     def test_joined_option_over_native_limit_is_rejected_before_decision_save(self):
         self.question["options"] = [{"label": "L" * 3000, "description": "D" * 3000}]

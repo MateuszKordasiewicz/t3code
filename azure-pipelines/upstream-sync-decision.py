@@ -97,6 +97,9 @@ def surface(question):
     result["allowCustomAnswer"] = result.get("allowCustomAnswer", True)
     for option in result["options"]:
         option["description"] = option.get("description", "")
+        # Codex fills an absent native description with the option label.
+        if option["description"] == option["label"]:
+            option["description"] = ""
         option["preview"] = option.get("preview", "")
         option["value"] = option.get("value", option["label"])
     return result
@@ -108,7 +111,7 @@ def presentation(questions):
     result = []
     for question in questions:
         item = {"key": question["key"], **question_content(question)}
-        item["options"] = [{"label": "\n".join(option[key] for key in ("label", "description", "preview") if option.get(key))}
+        item["options"] = [{"label": "\n".join(dict.fromkeys(option[key] for key in ("label", "description", "preview") if option.get(key)))}
                            for option in question["options"]]
         result.append({"key": item["key"], **question_content(item)})
     return result
