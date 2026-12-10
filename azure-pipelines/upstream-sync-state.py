@@ -155,6 +155,15 @@ def failure_detail(run, statuses, category):
     return detail
 
 
+def next_action(state):
+    return {
+        "failed": "Inspect the linked failed job and repair report. Resolve product choices with Mat; submit a reviewed fix on the current target. Do not retry a consumed repair claim.",
+        "validated-awaiting-policy": "Wait for the protected pull request checks and required review. Merge only after they pass; do not start another repair.",
+        "no-candidate": "No candidate was produced. No repair or reply is needed for this run.",
+        "recovered": "The pinned upstream commit is now in the target. No repair or reply is needed for this incident.",
+    }[state]
+
+
 def finalize():
     run = run_id()
     statuses = {name: os.environ.get("RESULT_" + name.upper(), "") for name in
@@ -176,7 +185,7 @@ def finalize():
     record = {"schema": 1, "run": run, "url": run_url(run), "target": target, "pins": pins,
               "replacement": os.environ.get("REPLACEMENT_COMMIT", ""), "state": state,
               "failure": failure, "jobs": statuses, "owner": "daily upstream maintainer",
-              "action": "Inspect the linked failed job and repair report. Resolve product choices with Mat; submit a reviewed fix on the current target. Do not retry a consumed repair claim.",
+              "action": next_action(state),
               "reports": [line.split()[1] for line in git("ls-remote", "origin", PREFIX + "reports/" + run + "/*").stdout.splitlines()],
               "recordedAt": datetime.now(timezone.utc).isoformat()}
     decisions = os.environ.get("QUESTION_DECISIONS", "").split()
@@ -227,7 +236,7 @@ def inbox():
         # A routine successful candidate needs no alert unless a failure was reported.
         if state != "failed" and not receipt:
             continue
-        notices.append({"incident": incident, "state": state, "record": record})
+        notices.append({"incident": incident, "state": state, "action": next_action(state), "record": record})
     print(json.dumps(notices, ensure_ascii=True).replace("##", "# #"))
 
 

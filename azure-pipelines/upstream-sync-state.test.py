@@ -92,8 +92,23 @@ class StateTest(unittest.TestCase):
         self.git("push", "-q", "origin", f"{self.upstream}:main")
         recovered = json.loads(self.success(self.state("inbox")))
         self.assertEqual(recovered[0]["state"], "recovered")
+        self.assertIn("No repair or reply is needed", recovered[0]["action"])
+        self.assertEqual(first, self.git("ls-remote", "origin", PREFIX + "runs/42"))
         self.success(self.state("ack", notice["incident"], "recovered", "t3-visible-recovery-43"))
         self.assertEqual(json.loads(self.success(self.state("inbox"))), [])
+
+    def test_successful_outcomes_have_state_specific_next_actions(self):
+        self.success(self.state("finalize", RESULT_VALIDATE="Succeeded", RESULT_PR="Succeeded"))
+        self.git("fetch", "-q", "origin", PREFIX + "runs/42")
+        record = json.loads(self.git("show", "FETCH_HEAD:record.json"))
+        self.assertEqual(record["state"], "validated-awaiting-policy")
+        self.assertIn("protected pull request checks", record["action"])
+        self.assertNotIn("failed job", record["action"])
+        self.success(self.state("finalize", BUILD_BUILDID="43", RESULT_VALIDATE="Skipped"))
+        self.git("fetch", "-q", "origin", PREFIX + "runs/43")
+        record = json.loads(self.git("show", "FETCH_HEAD:record.json"))
+        self.assertEqual(record["state"], "no-candidate")
+        self.assertIn("No repair or reply is needed", record["action"])
 
     def test_deleted_trial_does_not_block_other_failure_notices(self):
         target = "refs/heads/sync/azure-upstream-trial/deleted"
