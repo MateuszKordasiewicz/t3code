@@ -47,6 +47,10 @@ variables:
   T3CODE_TELEMETRY_CHANNEL: dev
   repairNeeded: "false"
   syncDir: $(Agent.TempDirectory)/upstream-sync
+  trialTarget: ${{ parameters.trialTarget }}
+  trialBase: ${{ parameters.trialBase }}
+  trialUpstream: ${{ parameters.trialUpstream }}
+  trialMode: ${{ parameters.trialMode }}
 
 stages:
   - stage: UpstreamSync
@@ -62,6 +66,7 @@ stages:
             fetchDepth: 0
             fetchTags: false
           - bash: bash azure-pipelines/upstream-sync.sh prepare
+            name: prepared
             displayName: Merge the exact target and upstream
             env:
               SYSTEM_ACCESSTOKEN: $(System.AccessToken)
@@ -69,60 +74,23 @@ stages:
               CRON_SCHEDULE: $(Build.CronSchedule.DisplayName)
               VM_REPAIR_ENABLED: $(UPSTREAM_SYNC_VM_REPAIR_ENABLED)
               SYNC_DIR: $(syncDir)
-              TRIAL_TARGET: ${{ parameters.trialTarget }}
-              TRIAL_BASE: ${{ parameters.trialBase }}
-              TRIAL_UPSTREAM: ${{ parameters.trialUpstream }}
-              TRIAL_MODE: ${{ parameters.trialMode }}
-          - publish: $(syncDir)/artifact
-            artifact: upstream-repair-input-$(System.JobAttempt)
-            displayName: Pin the pilot's Git inputs
-            condition: and(succeeded(), eq(variables['repairNeeded'], 'true'))
-          - bash: bash azure-pipelines/upstream-sync.sh acquire-pilot
-            displayName: Reserve the pilot for this sync
-            condition: and(succeeded(), eq(variables['repairNeeded'], 'true'))
-            env:
-              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-              SYNC_DIR: $(syncDir)
-          - task: AzureCLI@2
-            displayName: Run one bounded T3 repair on the pilot
-            condition: and(succeeded(), eq(variables['repairNeeded'], 'true'))
-            inputs:
-              azureSubscription: t3-private-pilot-vm
-              visibleAzLogin: false
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: exec python3 azure-pipelines/upstream-sync-vm.py repair
-            env:
-              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-              SYNC_DIR: $(syncDir)
-              TRIAL_MODE: ${{ parameters.trialMode }}
-          - task: AzureCLI@2
-            displayName: Deallocate the pilot if repair was interrupted
-            condition: and(always(), eq(variables['repairNeeded'], 'true'), ne(variables['pilotClean'], 'true'), eq(variables['pilotReserved'], 'true'))
-            inputs:
-              azureSubscription: t3-private-pilot-vm
-              visibleAzLogin: false
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: exec python3 azure-pipelines/upstream-sync-vm.py cleanup
-            env:
-              SYNC_DIR: $(syncDir)
-          - bash: bash azure-pipelines/upstream-sync.sh release-pilot
-            displayName: Release the pilot reservation
-            condition: and(always(), eq(variables['repairNeeded'], 'true'))
-            env:
-              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-              SYNC_DIR: $(syncDir)
+              TRIAL_TARGET: $(trialTarget)
+              TRIAL_BASE: $(trialBase)
+              TRIAL_UPSTREAM: $(trialUpstream)
+              TRIAL_MODE: $(trialMode)
+          - template: upstream-sync-pilot-steps.yml
+            parameters:
+              artifactName: upstream-repair-input-$(System.JobAttempt)
           - bash: bash azure-pipelines/upstream-sync.sh publish
             name: candidate
             displayName: Verify and publish the candidate branch
             env:
               SYSTEM_ACCESSTOKEN: $(System.AccessToken)
               SYNC_DIR: $(syncDir)
-              TRIAL_TARGET: ${{ parameters.trialTarget }}
-              TRIAL_BASE: ${{ parameters.trialBase }}
-              TRIAL_UPSTREAM: ${{ parameters.trialUpstream }}
-              TRIAL_MODE: ${{ parameters.trialMode }}
+              TRIAL_TARGET: $(trialTarget)
+              TRIAL_BASE: $(trialBase)
+              TRIAL_UPSTREAM: $(trialUpstream)
+              TRIAL_MODE: $(trialMode)
 
       - job: Validate
         displayName: Build and smoke-test the candidate
@@ -134,37 +102,93 @@ stages:
           candidateRef: $[dependencies.Prepare.outputs['candidate.ref']]
           candidateBase: $[dependencies.Prepare.outputs['candidate.base']]
         steps:
-          - checkout: self
-            fetchDepth: 0
-            fetchTags: false
-          - bash: |
-              set -euo pipefail
-              git -c "http.extraheader=AUTHORIZATION: bearer $SYSTEM_ACCESSTOKEN" \
-                fetch --no-tags origin "$CANDIDATE_REF"
-              test "$(git rev-parse FETCH_HEAD)" = "$CANDIDATE_COMMIT"
-              git checkout --detach "$CANDIDATE_COMMIT"
-              echo "Building exact candidate $CANDIDATE_COMMIT"
-            displayName: Check out the exact candidate
-            env:
-              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
-              CANDIDATE_COMMIT: $(candidateCommit)
-              CANDIDATE_REF: $(candidateRef)
-          - template: linux-server-steps.yml
+          - template: upstream-sync-validation-steps.yml
             parameters:
-              sourceCommit: $(candidateCommit)
-              sourceRef: $(candidateRef)
-              sourceBase: $(candidateBase)
+              reportCandidateFailure: true
 
-      - job: OpenPullRequest
-        displayName: Open protected pull request
+      - job: RepairCandidate
+        displayName: Repair the failed candidate once
         dependsOn: [Prepare, Validate]
-        condition: and(succeeded(), eq(dependencies.Validate.result, 'Succeeded'))
-        timeoutInMinutes: 5
+        condition: |
+          and(succeeded(), eq(dependencies.Validate.result, 'Succeeded'),
+              in(dependencies.Validate.outputs['linuxBuild.validationResult'],
+                 'dependency-lockfile', 'translation-catalog', 'smoke-archive', 'smoke-libatomic', 'smoke-executable'))
+        timeoutInMinutes: 70
+        cancelTimeoutInMinutes: 6
         variables:
           candidateCommit: $[dependencies.Prepare.outputs['candidate.commit']]
           candidateRef: $[dependencies.Prepare.outputs['candidate.ref']]
           candidateBase: $[dependencies.Prepare.outputs['candidate.base']]
           candidateTree: $[dependencies.Prepare.outputs['candidate.tree']]
+          upstreamCommit: $[dependencies.Prepare.outputs['candidate.upstream']]
+          validationFailure: $[dependencies.Validate.outputs['linuxBuild.validationResult']]
+        steps:
+          - checkout: self
+            fetchDepth: 0
+            fetchTags: false
+          - bash: bash azure-pipelines/upstream-sync.sh prepare-candidate-repair
+            displayName: Verify the failed candidate and pin its Git inputs
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+              SYNC_DIR: $(syncDir)
+              DRY_RUN: ${{ parameters.dryRun }}
+              VM_REPAIR_ENABLED: $(UPSTREAM_SYNC_VM_REPAIR_ENABLED)
+              CANDIDATE_COMMIT: $(candidateCommit)
+              CANDIDATE_REF: $(candidateRef)
+              CANDIDATE_BASE: $(candidateBase)
+              CANDIDATE_TREE: $(candidateTree)
+              UPSTREAM_COMMIT: $(upstreamCommit)
+              VALIDATION_FAILURE: $(validationFailure)
+              TRIAL_TARGET: $(trialTarget)
+              TRIAL_BASE: $(trialBase)
+              TRIAL_UPSTREAM: $(trialUpstream)
+              TRIAL_MODE: $(trialMode)
+          - template: upstream-sync-pilot-steps.yml
+            parameters:
+              artifactName: upstream-candidate-repair-input-$(System.JobAttempt)
+          - bash: bash azure-pipelines/upstream-sync.sh publish
+            name: candidate
+            displayName: Verify and publish the replacement candidate
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+              SYNC_DIR: $(syncDir)
+              TRIAL_TARGET: $(trialTarget)
+              TRIAL_BASE: $(trialBase)
+              TRIAL_UPSTREAM: $(trialUpstream)
+              TRIAL_MODE: $(trialMode)
+
+      - job: ValidateReplacement
+        displayName: Build and smoke-test the replacement
+        dependsOn: RepairCandidate
+        condition: |
+          and(succeeded(), eq(dependencies.RepairCandidate.result, 'Succeeded'),
+              ne(dependencies.RepairCandidate.outputs['candidate.commit'], ''))
+        timeoutInMinutes: 90
+        variables:
+          candidateBase: $[dependencies.RepairCandidate.outputs['candidate.base']]
+          candidateCommit: $[dependencies.RepairCandidate.outputs['candidate.commit']]
+          candidateRef: $[dependencies.RepairCandidate.outputs['candidate.ref']]
+        steps:
+          - template: upstream-sync-validation-steps.yml
+
+      - job: OpenPullRequest
+        displayName: Open protected pull request
+        dependsOn: [Prepare, Validate, RepairCandidate, ValidateReplacement]
+        condition: |
+          and(not(canceled()), eq(dependencies.Prepare.result, 'Succeeded'),
+              eq(dependencies.Validate.result, 'Succeeded'),
+              or(and(eq(dependencies.Validate.outputs['linuxBuild.validationResult'], 'passed'),
+                     eq(dependencies.RepairCandidate.result, 'Skipped'),
+                     eq(dependencies.ValidateReplacement.result, 'Skipped')),
+                 and(eq(dependencies.RepairCandidate.result, 'Succeeded'),
+                     eq(dependencies.ValidateReplacement.result, 'Succeeded'),
+                     eq(dependencies.ValidateReplacement.outputs['linuxBuild.validationResult'], 'passed'))))
+        timeoutInMinutes: 5
+        variables:
+          candidateCommit: $[coalesce(dependencies.RepairCandidate.outputs['candidate.commit'], dependencies.Prepare.outputs['candidate.commit'])]
+          candidateRef: $[coalesce(dependencies.RepairCandidate.outputs['candidate.ref'], dependencies.Prepare.outputs['candidate.ref'])]
+          candidateBase: $[dependencies.Prepare.outputs['candidate.base']]
+          candidateTree: $[coalesce(dependencies.RepairCandidate.outputs['candidate.tree'], dependencies.Prepare.outputs['candidate.tree'])]
           upstreamCommit: $[dependencies.Prepare.outputs['candidate.upstream']]
         steps:
           - checkout: self
@@ -179,7 +203,50 @@ stages:
               CANDIDATE_BASE: $(candidateBase)
               CANDIDATE_TREE: $(candidateTree)
               UPSTREAM_COMMIT: $(upstreamCommit)
-              TRIAL_TARGET: ${{ parameters.trialTarget }}
-              TRIAL_BASE: ${{ parameters.trialBase }}
-              TRIAL_UPSTREAM: ${{ parameters.trialUpstream }}
-              TRIAL_MODE: ${{ parameters.trialMode }}
+              TRIAL_TARGET: $(trialTarget)
+              TRIAL_BASE: $(trialBase)
+              TRIAL_UPSTREAM: $(trialUpstream)
+              TRIAL_MODE: $(trialMode)
+
+      - job: RecordOutcome
+        displayName: Save durable recovery or failure state
+        dependsOn: [Prepare, Validate, RepairCandidate, ValidateReplacement, OpenPullRequest]
+        condition: always()
+        timeoutInMinutes: 5
+        cancelTimeoutInMinutes: 5
+        variables:
+          initialCandidate: $[coalesce(dependencies.Prepare.outputs['candidate.commit'], dependencies.Prepare.outputs['prepared.baseline'])]
+          initialBase: $[coalesce(dependencies.Prepare.outputs['candidate.base'], dependencies.Prepare.outputs['prepared.base'])]
+          initialUpstream: $[coalesce(dependencies.Prepare.outputs['candidate.upstream'], dependencies.Prepare.outputs['prepared.upstream'])]
+          replacementCommit: $[dependencies.RepairCandidate.outputs['candidate.commit']]
+          validationFailure: $[dependencies.Validate.outputs['linuxBuild.validationResult']]
+          prepareResult: $[dependencies.Prepare.result]
+          validateResult: $[dependencies.Validate.result]
+          repairResult: $[dependencies.RepairCandidate.result]
+          replacementResult: $[dependencies.ValidateReplacement.result]
+          prResult: $[dependencies.OpenPullRequest.result]
+        steps:
+          - checkout: self
+            fetchDepth: 1
+            fetchTags: false
+          - bash: |
+              set -euo pipefail
+              export TARGET_REF=refs/heads/main
+              if [[ "$TRIAL_TARGET" != none ]]; then
+                export TARGET_REF="refs/heads/sync/azure-upstream-trial/$TRIAL_TARGET"
+              fi
+              python3 azure-pipelines/upstream-sync-state.py finalize
+            displayName: Persist pinned outcome independently of the VM
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+              TRIAL_TARGET: $(trialTarget)
+              CANDIDATE_COMMIT: $(initialCandidate)
+              CANDIDATE_BASE: $(initialBase)
+              UPSTREAM_COMMIT: $(initialUpstream)
+              REPLACEMENT_COMMIT: $(replacementCommit)
+              VALIDATION_FAILURE: $(validationFailure)
+              RESULT_PREPARE: $(prepareResult)
+              RESULT_VALIDATE: $(validateResult)
+              RESULT_REPAIR: $(repairResult)
+              RESULT_REPLACEMENT: $(replacementResult)
+              RESULT_PR: $(prResult)

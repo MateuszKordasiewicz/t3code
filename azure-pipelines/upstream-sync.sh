@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+trusted_dir=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
 main_ref=refs/heads/main
 upstream_url=https://github.com/pingdotgg/t3code.git
 target_ref="$main_ref"
@@ -88,6 +89,23 @@ select_batch() {
   printf '%s\n' "${pending[count - 1]}"
 }
 
+pilot_repair_allowed() {
+  [[ "$target_ref" != "$main_ref" ||
+    ( "$BUILD_SOURCEBRANCH" == "$main_ref" &&
+      "${VM_REPAIR_ENABLED:-}" == true ) ]]
+}
+
+write_repair_bundle() {
+  local commit=$1
+  mkdir -p "$SYNC_DIR/artifact"
+  git update-ref refs/t3-upstream/input "$commit"
+  git bundle create "$SYNC_DIR/artifact/input.bundle" refs/t3-upstream/input
+  git update-ref -d refs/t3-upstream/input "$commit"
+  sha256sum "$SYNC_DIR/artifact/input.bundle" | cut -d ' ' -f 1 > "$SYNC_DIR/input.sha256"
+  touch "$SYNC_DIR/repair-needed"
+  echo '##vso[task.setvariable variable=repairNeeded]true'
+}
+
 prepare() {
   if [[ "$BUILD_REASON" == Schedule ]]; then
     case "$CRON_SCHEDULE:$(TZ=America/New_York date +%z)" in
@@ -156,8 +174,7 @@ prepare() {
     0) [[ "${TRIAL_MODE:-repair}" == repair ]] || fail "This test mode requires an upstream conflict." ;;
     1)
       printf 'Conflicting files:\n%s\n' "${result#*$'\n'}"
-      if [[ "$dry_run" == true ||
-            ( "$target_ref" == "$main_ref" && "${VM_REPAIR_ENABLED:-}" != true ) ]]; then
+      if [[ "$dry_run" == true ]] || ! pilot_repair_allowed; then
         fail "Result: Conflict. Resolve the files listed in this step before syncing."
       fi
       ;;
@@ -165,6 +182,8 @@ prepare() {
   esac
 
   commit=$(sync_commit "$tree" "$base" "$upstream")
+  printf '##vso[task.setvariable variable=%s;isOutput=true]%s\n' \
+    baseline "$commit" base "$base" upstream "$upstream"
   if ((exit_code == 0)); then
     echo "Result: Clean candidate $commit"
     if [[ "$dry_run" == true ]]; then
@@ -177,14 +196,68 @@ prepare() {
   mkdir -p "$SYNC_DIR"
   printf '%s\n' "$base" "$upstream" "$commit" > "$SYNC_DIR/inputs"
   if ((exit_code == 1)); then
-    mkdir -p "$SYNC_DIR/artifact"
-    git update-ref refs/t3-upstream/input "$commit"
-    git bundle create "$SYNC_DIR/artifact/input.bundle" refs/t3-upstream/input
-    git update-ref -d refs/t3-upstream/input "$commit"
-    sha256sum "$SYNC_DIR/artifact/input.bundle" | cut -d ' ' -f 1 > "$SYNC_DIR/input.sha256"
-    touch "$SYNC_DIR/repair-needed"
-    echo '##vso[task.setvariable variable=repairNeeded]true'
+    write_repair_bundle "$commit"
   fi
+}
+
+candidate_ref() {
+  if [[ "$target_ref" == "$main_ref" ]]; then
+    printf 'refs/heads/sync/azure-upstream/%s\n' "$1"
+  else
+    printf 'refs/heads/sync/azure-upstream/trial/%s/%s\n' "$BUILD_BUILDID" "$1"
+  fi
+}
+
+fetch_candidate() {
+  [[ "$CANDIDATE_COMMIT" =~ ^[0-9a-f]{40}$ && "$CANDIDATE_REF" == "$(candidate_ref "$CANDIDATE_COMMIT")" ]] ||
+    fail "The validation job did not receive a valid candidate pin."
+  local remote
+  remote=$(git remote get-url origin)
+  mkdir "$T3_CANDIDATE_GIT_DIR"
+  git -C "$T3_CANDIDATE_GIT_DIR" init -q --bare --template=''
+  azure_git -C "$T3_CANDIDATE_GIT_DIR" fetch --no-tags "$remote" "$CANDIDATE_REF"
+  [[ "$(git -C "$T3_CANDIDATE_GIT_DIR" rev-parse FETCH_HEAD)" == "$CANDIDATE_COMMIT" ]] ||
+    fail "The candidate moved before validation. Run the sync again."
+  git -C "$T3_CANDIDATE_GIT_DIR" update-ref --no-deref HEAD "$CANDIDATE_COMMIT"
+  rm "$T3_CANDIDATE_GIT_DIR/FETCH_HEAD"
+  echo "Fetched exact candidate $CANDIDATE_COMMIT."
+}
+
+prepare_candidate_repair() {
+  case "$VALIDATION_FAILURE" in
+    dependency-lockfile|translation-catalog|smoke-archive|smoke-libatomic|smoke-executable) ;;
+    *) fail "The validation job did not report a recognized candidate failure." ;;
+  esac
+  if [[ ( "$BUILD_REASON" != Schedule && "${DRY_RUN,,}" == true ) ||
+        "${TRIAL_MODE:-repair}" != repair ]] || ! pilot_repair_allowed; then
+    fail "Candidate $CANDIDATE_COMMIT failed Linux validation ($VALIDATION_FAILURE). Pilot repair is disabled for this run."
+  fi
+  [[ "$CANDIDATE_COMMIT" =~ ^[0-9a-f]{40}$ && "$CANDIDATE_BASE" =~ ^[0-9a-f]{40}$ &&
+    "$UPSTREAM_COMMIT" =~ ^[0-9a-f]{40}$ && "$CANDIDATE_TREE" =~ ^[0-9a-f]{40}$ &&
+    "$CANDIDATE_REF" == "$(candidate_ref "$CANDIDATE_COMMIT")" &&
+    ( -z "${TRIAL_BASE:-}" || "$CANDIDATE_BASE" == "$TRIAL_BASE" ) &&
+    ( -z "${TRIAL_UPSTREAM:-}" || "$UPSTREAM_COMMIT" == "$TRIAL_UPSTREAM" ) ]] ||
+    fail "The repair job did not receive the exact candidate pins."
+  check_candidate_refs
+  azure_git fetch --no-tags origin "$CANDIDATE_REF"
+  [[ "$(git rev-parse FETCH_HEAD)" == "$CANDIDATE_COMMIT" &&
+    "$(git show -s --format=%P "$CANDIDATE_COMMIT")" == "$CANDIDATE_BASE $UPSTREAM_COMMIT" &&
+    "$(git rev-parse "$CANDIDATE_COMMIT^{tree}")" == "$CANDIDATE_TREE" ]] ||
+    fail "The failed candidate does not match the verified tree and parents."
+
+  echo "Preparing one pilot repair of candidate $CANDIDATE_COMMIT ($VALIDATION_FAILURE)."
+  mkdir -p "$SYNC_DIR"
+  printf '%s\n' "$CANDIDATE_BASE" "$UPSTREAM_COMMIT" "$CANDIDATE_COMMIT" > "$SYNC_DIR/inputs"
+  printf '%s\n' "$VALIDATION_FAILURE" > "$SYNC_DIR/candidate-failure"
+  write_repair_bundle "$CANDIDATE_COMMIT"
+}
+
+check_failed_candidate_refs() {
+  local CANDIDATE_BASE CANDIDATE_COMMIT CANDIDATE_REF inputs
+  readarray -t inputs < "$SYNC_DIR/inputs"
+  CANDIDATE_BASE=${inputs[0]} CANDIDATE_COMMIT=${inputs[2]}
+  CANDIDATE_REF=$(candidate_ref "$CANDIDATE_COMMIT")
+  check_candidate_refs
 }
 
 publish() {
@@ -204,18 +277,25 @@ publish() {
     [[ "$(git show -s --format=%P "$commit")" == "$base $upstream" ]] ||
       fail "The repaired candidate does not have the exact target and upstream parents."
     if ! git diff --quiet "$baseline" "$commit" -- azure-pipelines/ infra/azure-private-pilot/; then
-      fail "The repair changed the Azure pipeline or pilot configuration. Review the conflicts manually."
+      fail "The repair changed the Azure pipeline or pilot configuration. Review the candidate manually."
     fi
     if ! git -c core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab diff --check "$base" "$commit"; then
       fail "The repaired candidate failed Git's conflict marker check."
     fi
+    if [[ -f "$SYNC_DIR/candidate-failure" ]]; then
+      git diff --quiet "$baseline" "$commit" -- scripts/smoke-cli-archive.ts scripts/check-changed.ts scripts/i18n-check.ts ||
+        fail "The pilot changed the CLI archive smoke checks."
+      [[ "$(git rev-parse "$baseline^{tree}")" != "$(git rev-parse "$commit^{tree}")" ]] ||
+        fail "The pilot returned the same tree as the failed candidate."
+      if [[ "$(cat "$SYNC_DIR/candidate-failure")" == translation-catalog ]]; then
+        python3 "$trusted_dir/upstream-sync-state.py" verify-translations "$baseline" "$commit"
+      fi
+      check_failed_candidate_refs
+    fi
     echo "Verified repaired candidate $commit for parents $base and $upstream."
   fi
   tree=$(git rev-parse "$commit^{tree}")
-  ref="refs/heads/sync/azure-upstream/$commit"
-  if [[ "$target_ref" != "$main_ref" ]]; then
-    ref="refs/heads/sync/azure-upstream/trial/$BUILD_BUILDID/$commit"
-  fi
+  ref=$(candidate_ref "$commit")
   if [[ "$(azure_git ls-remote origin "$target_ref")" != "$base"$'\t'"$target_ref" ]]; then
     fail "The Azure target changed during preparation. Run the sync again."
   fi
@@ -251,15 +331,31 @@ pilot_commit() {
 }
 
 acquire_pilot() {
-  local head lease
+  local head lease previous description="run $BUILD_BUILDID attempt $SYSTEM_JOBATTEMPT"
   head=$(pilot_head)
+  if [[ -f "$SYNC_DIR/candidate-failure" ]]; then
+    check_failed_candidate_refs
+    [[ "$BUILD_BUILDID" =~ ^[0-9]+$ && "$SYSTEM_JOBATTEMPT" =~ ^[0-9]+$ ]] ||
+      fail "Invalid build or job attempt ID."
+    if [[ -n "$head" ]]; then
+      previous=$(git log -1 --format=%H --grep="^run $BUILD_BUILDID candidate repair attempt [0-9][0-9]*$" "$head")
+      [[ -z "$previous" ]] || fail "Run $BUILD_BUILDID already reserved its candidate repair. Start a new sync run to retry."
+    fi
+    description="run $BUILD_BUILDID candidate repair attempt $SYSTEM_JOBATTEMPT"
+  fi
   if [[ -n "$head" && "$(git show -s --format=%s "$head")" != released ]]; then
     fail "The pilot is reserved by $(git show -s --format=%s "$head"). Check that run before retrying."
   fi
-  lease=$(pilot_commit "run $BUILD_BUILDID attempt $SYSTEM_JOBATTEMPT" "$head")
-  printf '%s\n' "$lease" > "$SYNC_DIR/pilot-lease"
+  local inputs failure=merge-conflict
+  readarray -t inputs < "$SYNC_DIR/inputs"
+  if [[ -f "$SYNC_DIR/candidate-failure" ]]; then
+    failure=$(cat "$SYNC_DIR/candidate-failure")
+  fi
+  python3 "$trusted_dir/upstream-sync-state.py" claim "$target_ref" "${inputs[0]}" "${inputs[1]}" "${inputs[2]}" "$failure"
+  lease=$(pilot_commit "$description" "$head")
   azure_git push --force-with-lease="$pilot_ref:$head" origin "$lease:$pilot_ref" ||
     fail "Another sync reserved the pilot."
+  printf '%s\n' "$lease" > "$SYNC_DIR/pilot-lease"
   echo '##vso[task.setvariable variable=pilotReserved]true'
 }
 
@@ -280,6 +376,7 @@ release_pilot() {
   fi
   released=$(pilot_commit released "$lease")
   azure_git push --force-with-lease="$pilot_ref:$lease" origin "$released:$pilot_ref"
+  touch "$SYNC_DIR/pilot-released"
   echo "Released the pilot reservation."
 }
 
@@ -395,6 +492,8 @@ open_pr() {
 select_target
 case "$1" in
   prepare) prepare ;;
+  fetch-candidate) fetch_candidate ;;
+  prepare-candidate-repair) prepare_candidate_repair ;;
   publish) publish ;;
   acquire-pilot) acquire_pilot ;;
   release-pilot) release_pilot ;;

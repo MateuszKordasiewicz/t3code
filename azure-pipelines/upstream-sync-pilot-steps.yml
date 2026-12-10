@@ -1,0 +1,72 @@
+parameters:
+  - name: artifactName
+    type: string
+
+steps:
+  - publish: $(syncDir)/artifact
+    artifact: ${{ parameters.artifactName }}
+    displayName: Pin the pilot's Git inputs
+    condition: and(succeeded(), eq(variables['repairNeeded'], 'true'))
+  - bash: bash azure-pipelines/upstream-sync.sh acquire-pilot
+    displayName: Reserve the pilot for this sync
+    condition: and(succeeded(), eq(variables['repairNeeded'], 'true'))
+    env:
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+      SYNC_DIR: $(syncDir)
+      TRIAL_TARGET: $(trialTarget)
+      TRIAL_BASE: $(trialBase)
+      TRIAL_UPSTREAM: $(trialUpstream)
+      TRIAL_MODE: $(trialMode)
+  - task: AzureCLI@2
+    displayName: Run one bounded T3 repair on the pilot
+    condition: and(succeeded(), eq(variables['repairNeeded'], 'true'))
+    inputs:
+      azureSubscription: t3-private-pilot-vm
+      visibleAzLogin: false
+      scriptType: bash
+      scriptLocation: inlineScript
+      inlineScript: exec python3 azure-pipelines/upstream-sync-vm.py repair
+    env:
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+      SYNC_DIR: $(syncDir)
+      TRIAL_MODE: $(trialMode)
+      REPAIR_ARTIFACT: ${{ parameters.artifactName }}
+  - task: AzureCLI@2
+    displayName: Deallocate the pilot if repair was interrupted
+    condition: and(always(), eq(variables['repairNeeded'], 'true'), ne(variables['pilotClean'], 'true'), eq(variables['pilotReserved'], 'true'))
+    inputs:
+      azureSubscription: t3-private-pilot-vm
+      visibleAzLogin: false
+      scriptType: bash
+      scriptLocation: inlineScript
+      inlineScript: exec python3 azure-pipelines/upstream-sync-vm.py cleanup
+    env:
+      SYNC_DIR: $(syncDir)
+  - bash: bash azure-pipelines/upstream-sync.sh release-pilot
+    displayName: Release the pilot reservation
+    condition: and(always(), eq(variables['repairNeeded'], 'true'))
+    env:
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+      SYNC_DIR: $(syncDir)
+  - bash: |
+      mkdir -p "$SYNC_DIR/report"
+      if [[ -f "$SYNC_DIR/worker-report.json" ]]; then
+        cp "$SYNC_DIR/worker-report.json" "$SYNC_DIR/report/worker-report.json"
+      fi
+      for marker in pilot-start-requested pilot-deallocated pilot-guest-workspace-requested pilot-guest-workspace-cleaned pilot-released; do
+        if [[ -f "$SYNC_DIR/$marker" ]]; then touch "$SYNC_DIR/report/$marker"; fi
+      done
+    displayName: Preserve the repair report and cleanup evidence
+    condition: and(always(), eq(variables['repairNeeded'], 'true'))
+    env:
+      SYNC_DIR: $(syncDir)
+  - publish: $(syncDir)/report
+    artifact: ${{ parameters.artifactName }}-report
+    displayName: Save report after VM cleanup
+    condition: and(always(), eq(variables['repairNeeded'], 'true'))
+  - bash: python3 azure-pipelines/upstream-sync-state.py report
+    displayName: Persist repair report in Azure Git
+    condition: and(always(), eq(variables['repairNeeded'], 'true'))
+    env:
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+      SYNC_DIR: $(syncDir)

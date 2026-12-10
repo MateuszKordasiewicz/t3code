@@ -1,0 +1,34 @@
+parameters:
+  - name: reportCandidateFailure
+    type: boolean
+    default: false
+
+steps:
+  - checkout: self
+    fetchDepth: 1
+    fetchTags: false
+  - bash: bash azure-pipelines/upstream-sync.sh fetch-candidate
+    displayName: Fetch the exact candidate without checking it out
+    env:
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+      CANDIDATE_COMMIT: $(candidateCommit)
+      CANDIDATE_REF: $(candidateRef)
+      T3_CANDIDATE_GIT_DIR: $(Agent.TempDirectory)/upstream-sync-candidate.git
+      TRIAL_TARGET: $(trialTarget)
+      TRIAL_BASE: $(trialBase)
+      TRIAL_UPSTREAM: $(trialUpstream)
+      TRIAL_MODE: $(trialMode)
+  - bash: bash azure-pipelines/upstream-sync-validation.sh
+    name: linuxBuild
+    displayName: Build and smoke-test the candidate in isolated containers
+    env:
+      T3_SOURCE_BASE: $(candidateBase)
+      T3_SOURCE_COMMIT: $(candidateCommit)
+      T3_SOURCE_REF: $(candidateRef)
+      T3_CANDIDATE_GIT_DIR: $(Agent.TempDirectory)/upstream-sync-candidate.git
+      T3_REPORT_CANDIDATE_FAILURE: ${{ parameters.reportCandidateFailure }}
+      T3_RUN_NUMBER: $(runNumber)
+  - publish: $(Build.ArtifactStagingDirectory)/t3-linux-server
+    artifact: t3-linux-server
+    displayName: Publish artifact
+    condition: and(succeeded(), eq(variables['linuxBuild.validationResult'], 'passed'))

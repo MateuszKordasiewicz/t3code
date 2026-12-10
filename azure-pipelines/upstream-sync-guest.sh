@@ -2,6 +2,69 @@
 set -euo pipefail
 umask 077
 
+emit_report() {
+  [[ -f "$directory/work/turn.json" ]] || return 0
+  # Only public question fields are copied, never provider logs, answers or credentials.
+  if ! runuser -u t3 -- timeout 5 python3 - "$directory/work" > "$directory/worker-report.json" <<'PYREPORT'
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+work = Path(sys.argv[1])
+with (work / "turn.json").open() as source:
+    data = json.loads(source.read(1048576))
+report = {key: data.get(key) for key in ("threadId", "runId", "status", "reply")}
+report["questions"] = []
+try:
+    db = work / "t3-home/userdata/statev2.sqlite"
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1) as connection:
+        rows = connection.execute("""
+            SELECT substr(item.payload_json, 1, 24577) FROM orchestration_v2_projection_turn_items item
+            JOIN orchestration_v2_projection_runtime_requests request
+              ON request.runtime_request_id = json_extract(item.payload_json, '$.requestId')
+              AND request.thread_id = item.thread_id AND request.node_id = item.node_id
+            WHERE item.thread_id = ? AND item.run_id = ?
+              AND item.type = 'user_input_request' AND request.status = 'pending'
+              AND request.kind = 'user_input'
+            ORDER BY item.ordinal LIMIT 17
+        """, (data.get("threadId"), data.get("runId"))).fetchall()
+        for row, in rows:
+            item = json.loads(row)
+            questions = [{key: question[key] for key in ("id", "header", "question", "options")
+                          if key in question} for question in item["questions"]]
+            for question in questions:
+                question["options"] = [{key: option[key] for key in ("label", "description") if key in option}
+                                       for option in question.get("options", [])]
+            report["questions"].append({"requestId": item["requestId"], "questions": questions})
+        if data.get("status") == "waiting" and not report["questions"]:
+            report["captureError"] = "Worker needs input but no pending question text was found"
+        if len(rows) > 16:
+            raise ValueError("too many questions")
+except (sqlite3.Error, KeyError, TypeError, ValueError):
+    report["captureError"] = "Pending questions could not be fully captured; inspect the failed run before acting"
+encoded = json.dumps(report, ensure_ascii=True).encode()
+if len(encoded) > 24576:
+    encoded = json.dumps({"threadId": data.get("threadId"), "runId": data.get("runId"),
+                          "status": data.get("status"),
+                          "captureError": "Worker report exceeds the 24 KiB limit; no answer may be applied"}).encode()
+sys.stdout.buffer.write(encoded)
+PYREPORT
+  then
+    printf '%s\n' '{"captureError":"Worker question capture failed"}' > "$directory/worker-report.json"
+  fi
+}
+
+finish_failed_guest() {
+  emit_report
+  if systemctl is-active --quiet "$unit"; then
+    systemctl stop "$unit"
+  fi
+  # Retain only the bounded report until the hosted collector's cleanup runs.
+  rm -rf -- "$directory/work" "$directory/input.bundle" "$directory/input.zip" \
+    "$directory/worker.sh" "$directory/worker.log" "$directory/candidate.pack"
+}
+
 guest_error() {
   printf 'T3_REPAIR_ERROR %s\n' "$*"
   exit 1
@@ -23,6 +86,22 @@ case "$T3_SYNC_ACTION" in
     remove_checkout
     exit
     ;;
+  report)
+    if [[ -f "$directory/worker-report.json" ]]; then
+      read -r checksum _ < <(sha256sum "$directory/worker-report.json")
+      printf 'T3_REPORT_OK %s %s\n' "$checksum" "$(stat -c %s "$directory/worker-report.json")"
+    else
+      printf 'T3_REPORT_NONE\n'
+    fi
+    exit
+    ;;
+  report-read)
+    [[ "$T3_SYNC_PART" =~ ^[0-9]{1,2}$ ]]
+    part=$((10#$T3_SYNC_PART * 2))
+    dd if="$directory/worker-report.json" bs=2800 skip="$part" count=1 status=none | base64 -w0
+    dd if="$directory/worker-report.json" bs=2800 skip="$((part + 1))" count=1 status=none | base64 -w0 >&2
+    exit
+    ;;
   read)
     [[ "$T3_SYNC_PART" =~ ^[0-9]{1,2}$ ]]
     # Run Command retains at most 4 KiB per stream. Each half fits after Base64 encoding.
@@ -37,7 +116,7 @@ esac
 
 mountpoint -q /srv/t3
 mkdir -m 0711 "$directory"
-trap remove_checkout EXIT
+trap finish_failed_guest EXIT
 install -d -o t3 -g t3 -m 0700 "$directory/work"
 if ! python3 - "$directory" 2>/dev/null <<'PY'
 import hashlib
@@ -73,7 +152,7 @@ fi
 cat > "$directory/worker.sh" <<'WORKER'
 #!/usr/bin/env bash
 set -euo pipefail
-work=$1 base=$2 upstream=$3 baseline=$4 mode=$5
+work=$1 base=$2 upstream=$3 baseline=$4 mode=$5 failure=$6
 deadline=$((SECONDS + 1290))
 cd "$work"
 git -c init.defaultBranch=merge init -q checkout
@@ -82,13 +161,49 @@ git config core.hooksPath /dev/null
 git fetch -q "$work/../input.bundle" refs/t3-upstream/input:refs/t3-upstream/input
 test "$(git rev-parse refs/t3-upstream/input)" = "$baseline"
 test "$(git show -s --format=%P "$baseline")" = "$base $upstream"
-git checkout -q --detach "$base"
-merge_status=0
-git -c user.name='T3 Code upstream sync' -c user.email='t3code-upstream-sync@users.noreply.github.com' \
-  merge --no-commit --no-ff "$upstream" || merge_status=$?
-test "$merge_status" = 1
-test "$(git rev-parse MERGE_HEAD)" = "$upstream"
-test -n "$(git ls-files -u)"
+if [[ -z "$failure" ]]; then
+  git checkout -q --detach "$base"
+  merge_status=0
+  git -c user.name='T3 Code upstream sync' -c user.email='t3code-upstream-sync@users.noreply.github.com' \
+    merge --no-commit --no-ff "$upstream" || merge_status=$?
+  test "$merge_status" = 1
+  test "$(git rev-parse MERGE_HEAD)" = "$upstream"
+  test -n "$(git ls-files -u)"
+  expected_head=$base
+  title='Repair Azure upstream merge conflicts'
+  prompt=$(cat <<PROMPT
+Task: Sync upstream and prepare a full-send candidate
+
+This is the conflict-resolution step of sync-upstream for one bounded batch. The disposable checkout has Azure target $base and is merging pinned public upstream $upstream.
+Follow AGENTS.md. Inspect both parents and the merge base. Keep upstream's structure and reapply the fork's behavior, including Beads and issue links, where both can coexist. Resolve and stage every conflict. Use focused checks where practical.
+Azure handles the full-send steps after your turn: frozen install, changed-file checks, archive build, protected PR and completion on main. Leave HEAD and MERGE_HEAD in place. Do not commit, push, change other workspaces, launch another agent, or edit Azure pipeline or pilot configuration.
+If preserving the fork requires a product choice, or you cannot resolve the batch, leave the conflict and report the specific blocker. Azure will stop without changing main.
+PROMPT
+)
+else
+  test "$mode" = repair
+  case "$failure" in
+    translation-catalog) reason='Locale catalogs are missing translations for existing English strings. Run vp run i18n:check to identify them. Add faithful translations only in non-English locale JSON files; preserve placeholders and plural forms, existing entries and product behavior.' ;;
+    dependency-lockfile) reason='Frozen dependency installation rejected the pnpm workspace lockfile.' ;;
+    smoke-archive) reason='The Linux CLI smoke test found a required file missing from the archive.' ;;
+    smoke-libatomic) reason='The Linux CLI smoke test could not load the bundled libatomic.' ;;
+    smoke-executable) reason='The Linux CLI smoke test failed the version or service launcher check.' ;;
+    *) exit 1 ;;
+  esac
+  git checkout -q --detach "$baseline"
+  expected_head=$baseline
+  title='Repair failed Azure upstream candidate'
+  prompt=$(cat <<PROMPT
+Task: Repair the failed upstream sync candidate
+
+This disposable checkout is at candidate $baseline, with Azure target $base and GitHub upstream $upstream as its parents.
+Hosted Linux validation reported: $reason
+Inspect the candidate and both parents. Fix the root cause, run focused checks where practical, and stage the intended changes.
+Keep the hosted checks intact. Leave HEAD in place. Do not make a commit, push, change other workspaces, launch another agent, or edit Azure pipeline or pilot configuration.
+If a fix requires a product decision or you cannot resolve the failure within this turn, report the blocker.
+PROMPT
+)
+fi
 
 if [[ "$mode" == invalid ]]; then
   tree=$(git rev-parse "$base^{tree}")
@@ -129,15 +244,8 @@ else
   fi
   status=0
   timeout --kill-after=5 "$seconds" "$cli" thread start --base-dir "$t3_home" "$PWD" - \
-    --provider codex --model gpt-6-luna --title 'Repair Azure upstream merge conflicts' --wait --json \
-    > "$work/turn.json" 2> "$work/turn.stderr" <<PROMPT || status=$?
-Task: Sync upstream and prepare a full-send candidate
-
-This is the conflict-resolution step of sync-upstream for one bounded batch. The disposable checkout has Azure target $base and is merging pinned public upstream $upstream.
-Follow AGENTS.md. Inspect both parents and the merge base. Keep upstream's structure and reapply the fork's behavior, including Beads and issue links, where both can coexist. Resolve and stage every conflict. Use focused checks where practical.
-Azure handles the full-send steps after your turn: frozen install, changed-file checks, archive build, protected PR and completion on main. Leave HEAD and MERGE_HEAD in place. Do not commit, push, change other workspaces, launch another agent, or edit Azure pipeline or pilot configuration.
-If preserving the fork requires a product choice, or you cannot resolve the batch, leave the conflict and report the specific blocker. Azure will stop without changing main.
-PROMPT
+    --provider codex --model gpt-6-luna --title "$title" --wait --json \
+    > "$work/turn.json" 2> "$work/turn.stderr" <<< "$prompt" || status=$?
   case "$status" in
     0) ;;
     124|137) exit 124 ;;
@@ -145,8 +253,12 @@ PROMPT
     *) exit 21 ;;
   esac
   test "$mode" != timeout
-  test "$(git rev-parse HEAD)" = "$base"
-  test "$(git rev-parse MERGE_HEAD)" = "$upstream"
+  test "$(git rev-parse HEAD)" = "$expected_head"
+  if [[ -z "$failure" ]]; then
+    test "$(git rev-parse MERGE_HEAD)" = "$upstream"
+  else
+    ! git rev-parse --verify --quiet MERGE_HEAD >/dev/null || exit 22
+  fi
   test -z "$(git ls-files -u)" || exit 22
   if ! HOME="$work/vite-home" vp install --lockfile-only --frozen-lockfile \
     > "$work/lockfile-check.log" 2>&1; then
@@ -184,7 +296,7 @@ systemd-run --quiet --wait --pipe --collect --unit "$unit" --uid=t3 --gid=t3 \
   --setenv=HOME=/srv/t3/home --setenv=PATH=/usr/local/bin:/usr/bin:/bin \
   --setenv=DISABLE_AUTOUPDATER=1 \
   "$directory/worker.sh" "$directory/work" "$T3_SYNC_BASE" "$T3_SYNC_UPSTREAM" \
-  "$T3_SYNC_BASELINE" "$T3_SYNC_MODE" > "$directory/worker.log" 2>&1 || status=$?
+  "$T3_SYNC_BASELINE" "$T3_SYNC_MODE" "${T3_SYNC_FAILURE:-}" > "$directory/worker.log" 2>&1 || status=$?
 case "$status" in
   0) ;;
   124|137) guest_error 't3 turn timed out' ;;
@@ -227,10 +339,12 @@ PY
   *) guest_error 'guest checkout or t3 worker failed' ;;
 esac
 
+emit_report
+
 # Read workspace files as t3. The model controls that directory.
-runuser -u t3 -- timeout 5 head -c 131073 "$directory/work/candidate.pack" > "$directory/candidate.pack"
+runuser -u t3 -- timeout 5 head -c 524289 "$directory/work/candidate.pack" > "$directory/candidate.pack"
 size=$(stat -c %s "$directory/candidate.pack")
-((size > 0 && size <= 131072)) || guest_error 'candidate pack exceeds the transfer limit'
+((size > 0 && size <= 524288)) || guest_error 'candidate pack exceeds the transfer limit'
 commit=$(runuser -u t3 -- timeout 5 head -c 42 "$directory/work/candidate.commit")
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || guest_error 'invalid candidate id'
 if [[ "$T3_SYNC_MODE" == repair ]]; then
