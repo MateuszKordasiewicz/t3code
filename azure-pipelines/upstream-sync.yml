@@ -18,6 +18,10 @@ schedules:
     always: true
 
 parameters:
+  - name: decisionId
+    displayName: Reviewed saved question reply (manual continuation only)
+    type: string
+    default: none
   - name: dryRun
     displayName: Dry run (compute the merge without publishing a branch)
     type: boolean
@@ -51,6 +55,7 @@ variables:
   trialBase: ${{ parameters.trialBase }}
   trialUpstream: ${{ parameters.trialUpstream }}
   trialMode: ${{ parameters.trialMode }}
+  decisionId: ${{ parameters.decisionId }}
 
 stages:
   - stage: UpstreamSync
@@ -71,6 +76,8 @@ stages:
             env:
               SYSTEM_ACCESSTOKEN: $(System.AccessToken)
               DRY_RUN: ${{ parameters.dryRun }}
+              DECISION_ID: $(decisionId)
+              UPSTREAM_SYNC_DECISIONS_ENABLED: $(UPSTREAM_SYNC_DECISIONS_ENABLED)
               CRON_SCHEDULE: $(Build.CronSchedule.DisplayName)
               VM_REPAIR_ENABLED: $(UPSTREAM_SYNC_VM_REPAIR_ENABLED)
               SYNC_DIR: $(syncDir)
@@ -110,7 +117,7 @@ stages:
         displayName: Repair the failed candidate once
         dependsOn: [Prepare, Validate]
         condition: |
-          and(succeeded(), eq(dependencies.Validate.result, 'Succeeded'),
+          and(succeeded(), eq(variables['decisionId'], 'none'), eq(dependencies.Validate.result, 'Succeeded'),
               in(dependencies.Validate.outputs['linuxBuild.validationResult'],
                  'dependency-lockfile', 'translation-catalog', 'smoke-archive', 'smoke-libatomic', 'smoke-executable'))
         timeoutInMinutes: 70
@@ -220,6 +227,8 @@ stages:
           initialUpstream: $[coalesce(dependencies.Prepare.outputs['candidate.upstream'], dependencies.Prepare.outputs['prepared.upstream'])]
           replacementCommit: $[dependencies.RepairCandidate.outputs['candidate.commit']]
           validationFailure: $[dependencies.Validate.outputs['linuxBuild.validationResult']]
+          prepareDecision: $[dependencies.Prepare.outputs['savedReport.decision']]
+          repairDecision: $[dependencies.RepairCandidate.outputs['savedReport.decision']]
           prepareResult: $[dependencies.Prepare.result]
           validateResult: $[dependencies.Validate.result]
           repairResult: $[dependencies.RepairCandidate.result]
@@ -245,6 +254,7 @@ stages:
               UPSTREAM_COMMIT: $(initialUpstream)
               REPLACEMENT_COMMIT: $(replacementCommit)
               VALIDATION_FAILURE: $(validationFailure)
+              QUESTION_DECISIONS: $(prepareDecision) $(repairDecision)
               RESULT_PREPARE: $(prepareResult)
               RESULT_VALIDATE: $(validateResult)
               RESULT_REPAIR: $(repairResult)

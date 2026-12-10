@@ -107,7 +107,7 @@ class Pilot:
 
         wait_for("the Azure guest agent", 120, guest_ready)
 
-    def run(self, suffix, script, seconds, parameters, protected=None):
+    def run(self, suffix, script, seconds, parameters, protected=None, *, observation_seconds=None):
         name = f"{self.name}-{suffix}"
         path = f"runCommands/{name}"
         unconfirmed = self.directory / f"{name}.unconfirmed"
@@ -154,7 +154,7 @@ class Pilot:
                 raise
             else:
                 unconfirmed.unlink(missing_ok=True)
-            return wait_for(f"pilot command {suffix}", seconds + 35, finished)
+            return wait_for(f"pilot command {suffix}", observation_seconds or seconds + 35, finished)
         finally:
             if not unconfirmed.exists():
                 try:
@@ -345,9 +345,11 @@ def collect_report(pilot, script):
     if not pilot.guest_workspace_requested.is_file():
         return
     print("Retrieving the bounded worker report before guest cleanup.", flush=True)
+    # ARM may queue this read behind deletion of the preceding command (run 2668).
+    # Keep guest execution short while allowing that handoff to finish.
     result = pilot.run("report", script, 20, {
         "T3_SYNC_NAME": pilot.name, "T3_SYNC_ACTION": "report",
-    })
+    }, observation_seconds=120)
     header = (result.get("output") or "").strip()
     if header == "T3_REPORT_NONE":
         report = {"captureError": "No worker report was available before cleanup"}
@@ -360,7 +362,7 @@ def collect_report(pilot, script):
         for chunk, offset in enumerate(range(0, size, CHUNK)):
             result = pilot.run(f"report-{chunk}", script, 20, {
                 "T3_SYNC_NAME": pilot.name, "T3_SYNC_ACTION": "report-read", "T3_SYNC_PART": str(chunk),
-            })
+            }, observation_seconds=120)
             for channel in ("output", "error"):
                 payload.extend(base64.b64decode((result.get(channel) or "").strip(), validate=True))
             if len(payload) != min(offset + CHUNK, size):
@@ -375,6 +377,57 @@ def collect_report(pilot, script):
             raise RuntimeError("The worker report is not an object.")
     # Never interpolate the worker's text into Azure logging commands.
     (pilot.directory / "worker-report.json").write_text(json.dumps(report, ensure_ascii=True))
+
+
+def safe_failure(error):
+    """Keep host diagnostics without promoting guest text into pipeline commands."""
+    message = str(error)
+    if message in {
+        "Invalid worker report metadata.", "The pilot returned a truncated worker report.",
+        "The worker report checksum does not match.", "The worker report is not valid JSON.",
+        "The worker report is not an object.",
+        "The pilot did not confirm a completed T3 turn.",
+        "The pilot did not return candidate metadata.",
+        f"The repair exceeds the {MAX_PACK}-byte Git pack limit.",
+        "Timed out retrieving the pilot's candidate.",
+        "The pilot returned a truncated Git pack.",
+        "The pilot Git pack checksum does not match.",
+    }:
+        return message
+    if re.fullmatch(r"Timed out waiting for pilot command (?:repair|report(?:-[0-4])?)\.", message):
+        return message
+    if re.fullmatch(r"Azure returned HTTP [0-9]{3} for (?:GET|PUT|DELETE)\.", message):
+        return message
+    if re.fullmatch(r"Azure (?:GET|PUT|DELETE) did not return a usable response \([A-Za-z]{1,40}\)\.", message):
+        return message
+    terminal = re.match(r"Pilot command (?:repair|report(?:-[0-4])?) ended with (?:Succeeded|Failed|TimedOut|Canceled|Cancelled):", message)
+    if terminal:
+        return terminal[0].removesuffix(":") + ". Guest diagnostic omitted; inspect the worker report."
+    return "Host operation failed without a recognized safe diagnostic."
+
+
+def repair_and_collect(pilot, script, parameters, download, mode):
+    repair_cause = None
+    try:
+        view = pilot.run("repair", script, 1570, parameters, {"T3_SYNC_DOWNLOAD": download})
+        collect(pilot, script, view, mode)
+    except Exception as error:
+        repair_cause = safe_failure(error)
+        raise
+    finally:
+        try:
+            collect_report(pilot, script)
+        except (RuntimeError, ValueError, OSError) as error:
+            cause = safe_failure(error)
+            failure = {"stage": "report-transfer", "cause": cause, "repairCause": repair_cause}
+            (pilot.directory / "worker-report.json").write_text(json.dumps({
+                "captureError": "Worker report transfer failed; inspect this run before acting",
+                "hostFailure": failure,
+            }))
+            message = f"Worker report transfer failed: {cause}"
+            if repair_cause:
+                message += f" Earlier repair failure: {repair_cause}"
+            raise RuntimeError(message + " Cleanup will still run.") from None
 
 
 def collect(pilot, script, view, mode):
@@ -436,6 +489,9 @@ def main():
             "T3_SYNC_BASE": base, "T3_SYNC_UPSTREAM": upstream, "T3_SYNC_BASELINE": baseline,
             "T3_SYNC_CHECKSUM": checksum, "T3_SYNC_MODE": mode,
         }
+        decision = directory / "decision.json"
+        if decision.is_file():
+            parameters["T3_SYNC_DECISION_SHA256"] = hashlib.sha256(decision.read_bytes()).hexdigest()
         failure = directory / "candidate-failure"
         if failure.is_file():
             parameters["T3_SYNC_FAILURE"] = failure.read_text().strip()
@@ -457,17 +513,7 @@ def main():
             print("Submitting the exact merge inputs to the pilot.", flush=True)
             download = download_url()
             pilot.guest_workspace_requested.touch()
-            try:
-                view = pilot.run("repair", script, 1570, parameters, {"T3_SYNC_DOWNLOAD": download})
-                collect(pilot, script, view, mode)
-            finally:
-                try:
-                    collect_report(pilot, script)
-                except (RuntimeError, ValueError, OSError):
-                    (directory / "worker-report.json").write_text(json.dumps({
-                        "captureError": "Worker report transfer failed; inspect this run before acting",
-                    }))
-                    raise RuntimeError("Worker report transfer failed; cleanup will still run.") from None
+            repair_and_collect(pilot, script, parameters, download, mode)
         except Exception:
             try:
                 pilot.cleanup(script)

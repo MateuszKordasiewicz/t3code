@@ -17,6 +17,7 @@ steps:
       TRIAL_BASE: $(trialBase)
       TRIAL_UPSTREAM: $(trialUpstream)
       TRIAL_MODE: $(trialMode)
+      UPSTREAM_SYNC_DECISIONS_ENABLED: $(UPSTREAM_SYNC_DECISIONS_ENABLED)
   - task: AzureCLI@2
     displayName: Run one bounded T3 repair on the pilot
     condition: and(succeeded(), eq(variables['repairNeeded'], 'true'))
@@ -65,8 +66,10 @@ steps:
     displayName: Save report after VM cleanup
     condition: and(always(), eq(variables['repairNeeded'], 'true'))
   - bash: python3 azure-pipelines/upstream-sync-state.py report
+    name: savedReport
     displayName: Persist repair report in Azure Git
     condition: and(always(), eq(variables['repairNeeded'], 'true'))
     env:
       SYSTEM_ACCESSTOKEN: $(System.AccessToken)
       SYNC_DIR: $(syncDir)
+      TRIAL_TARGET: $(trialTarget)

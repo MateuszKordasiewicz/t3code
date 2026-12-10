@@ -226,6 +226,20 @@ class SyncTest(unittest.TestCase):
         self.assertIn("an upstream sync PR is already pending", result.stdout)
         self.assertFalse(self.scratch.exists())
 
+    def test_pending_upstream_pr_blocks_question_continuation_before_claim(self):
+        self.pull_requests.write_text(json.dumps({"value": [
+            {"status": "active", "targetRefName": "refs/heads/main",
+             "sourceRefName": "refs/heads/sync/azure-upstream/pending"},
+        ]}))
+        result = self.sync(
+            "prepare", BUILD_REASON="Manual", BUILD_SOURCEBRANCH="refs/heads/main", DRY_RUN="false",
+            VM_REPAIR_ENABLED="true", DECISION_ID="a" * 64, UPSTREAM_SYNC_DECISIONS_ENABLED="true",
+            TRIAL_TARGET="none", TRIAL_BASE="none", TRIAL_UPSTREAM="none",
+        )
+        self.assert_success(result)
+        self.assertIn("an upstream sync PR is already pending", result.stdout)
+        self.assertFalse(self.scratch.exists())
+
     def test_production_selects_fifty_commits_and_stops_after_four_merged_batches(self):
         self.git("checkout", "--detach", self.common)
         upstream_commits = []

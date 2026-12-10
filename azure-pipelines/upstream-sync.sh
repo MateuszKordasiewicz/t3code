@@ -106,6 +106,32 @@ write_repair_bundle() {
   echo '##vso[task.setvariable variable=repairNeeded]true'
 }
 
+main_batch_blocked() {
+  local base=$1 dry_run=$2
+  if [[ "$target_ref" == "$main_ref" ]]; then
+    if [[ "$dry_run" == false && "$(batches_today "$base")" -ge 4 ]]; then
+      echo "Result: daily cap of four merged upstream batches reached (UTC)."
+      return 0
+    fi
+    if [[ "$dry_run" == false ]]; then
+      local active_prs pending
+      active_prs=$(azure_git_api pullrequests --get \
+        --data-urlencode 'searchCriteria.status=active' \
+        --data-urlencode "searchCriteria.targetRefName=$main_ref" \
+        --data-urlencode '$top=1000')
+      pending=$(jq -er --arg target "$main_ref" '
+        [.value[] | select(.status == "active" and .isDraft != true and .targetRefName == $target
+          and (.sourceRefName | startswith("refs/heads/sync/azure-upstream/")))] | length
+      ' <<< "$active_prs") || fail "Could not inspect active upstream sync PRs."
+      if ((pending > 0)); then
+        echo "Result: an upstream sync PR is already pending."
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+
 prepare() {
   if [[ "$BUILD_REASON" == Schedule ]]; then
     case "$CRON_SCHEDULE:$(TZ=America/New_York date +%z)" in
@@ -122,6 +148,31 @@ prepare() {
   fi
   if [[ "$dry_run" == false && "$target_ref" == "$main_ref" && "$BUILD_SOURCEBRANCH" != "$main_ref" ]]; then
     fail "Publishing an upstream sync requires running the pipeline on main."
+  fi
+
+  if [[ "${DECISION_ID:-none}" != none ]]; then
+    [[ "$BUILD_REASON" == Manual && "$dry_run" == false && "${TRIAL_MODE:-repair}" == repair ]] ||
+      fail "A saved reply requires an authorized manual continuation, not a dry run."
+    pilot_repair_allowed || fail "Pilot repair is not enabled for this target."
+    if [[ "$target_ref" == "$main_ref" ]]; then
+      azure_git fetch --no-tags origin "$target_ref"
+      local current_base
+      current_base=$(git rev-parse FETCH_HEAD)
+      if main_batch_blocked "$current_base" false; then return; fi
+    fi
+    python3 "$trusted_dir/upstream-sync-decision.py" prepare "$DECISION_ID" "$SYNC_DIR"
+    local decision_target
+    decision_target=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["record"]["pins"]["target"])' "$SYNC_DIR/decision.json")
+    [[ "$decision_target" == "$target_ref" ]] || fail "Saved question belongs to another target."
+    local -a decision_inputs
+    readarray -t decision_inputs < "$SYNC_DIR/inputs"
+    [[ -z "${TRIAL_BASE:-}" || "${decision_inputs[0]}" == "$TRIAL_BASE" ]] || fail "Saved question does not match the trial base."
+    [[ -z "${TRIAL_UPSTREAM:-}" || "${decision_inputs[1]}" == "$TRIAL_UPSTREAM" ]] || fail "Saved question does not match the trial upstream."
+    printf '##vso[task.setvariable variable=%s;isOutput=true]%s\n' \
+      baseline "${decision_inputs[2]}" base "${decision_inputs[0]}" upstream "${decision_inputs[1]}"
+    write_repair_bundle "${decision_inputs[2]}"
+    cp "$SYNC_DIR/decision.json" "$SYNC_DIR/artifact/decision.json"
+    return
   fi
 
   echo "Fetching Azure target $target_ref and GitHub upstream."
@@ -144,27 +195,7 @@ prepare() {
     return
   fi
 
-  if [[ "$target_ref" == "$main_ref" ]]; then
-    if [[ "$dry_run" == false && "$(batches_today "$base")" -ge 4 ]]; then
-      echo "Result: daily cap of four merged upstream batches reached (UTC)."
-      return
-    fi
-    if [[ "$dry_run" == false ]]; then
-      local active_prs pending
-      active_prs=$(azure_git_api pullrequests --get \
-        --data-urlencode 'searchCriteria.status=active' \
-        --data-urlencode "searchCriteria.targetRefName=$main_ref" \
-        --data-urlencode '$top=1000')
-      pending=$(jq -er --arg target "$main_ref" '
-        [.value[] | select(.status == "active" and .isDraft != true and .targetRefName == $target
-          and (.sourceRefName | startswith("refs/heads/sync/azure-upstream/")))] | length
-      ' <<< "$active_prs") || fail "Could not inspect active upstream sync PRs."
-      if ((pending > 0)); then
-        echo "Result: an upstream sync PR is already pending."
-        return
-      fi
-    fi
-  fi
+  if main_batch_blocked "$base" "$dry_run"; then return; fi
   upstream=$(select_batch "$base" "$tip")
   echo "Pinned upstream batch tip: $upstream"
 
@@ -290,7 +321,7 @@ publish() {
       if [[ "$(cat "$SYNC_DIR/candidate-failure")" == translation-catalog ]]; then
         python3 "$trusted_dir/upstream-sync-state.py" verify-translations "$baseline" "$commit"
       fi
-      check_failed_candidate_refs
+      if [[ ! -f "$SYNC_DIR/decision.json" ]]; then check_failed_candidate_refs; fi
     fi
     echo "Verified repaired candidate $commit for parents $base and $upstream."
   fi
@@ -333,7 +364,7 @@ pilot_commit() {
 acquire_pilot() {
   local head lease previous description="run $BUILD_BUILDID attempt $SYSTEM_JOBATTEMPT"
   head=$(pilot_head)
-  if [[ -f "$SYNC_DIR/candidate-failure" ]]; then
+  if [[ -f "$SYNC_DIR/candidate-failure" && ! -f "$SYNC_DIR/decision.json" ]]; then
     check_failed_candidate_refs
     [[ "$BUILD_BUILDID" =~ ^[0-9]+$ && "$SYSTEM_JOBATTEMPT" =~ ^[0-9]+$ ]] ||
       fail "Invalid build or job attempt ID."
@@ -351,7 +382,11 @@ acquire_pilot() {
   if [[ -f "$SYNC_DIR/candidate-failure" ]]; then
     failure=$(cat "$SYNC_DIR/candidate-failure")
   fi
-  python3 "$trusted_dir/upstream-sync-state.py" claim "$target_ref" "${inputs[0]}" "${inputs[1]}" "${inputs[2]}" "$failure"
+  if [[ -f "$SYNC_DIR/decision.json" ]]; then
+    python3 "$trusted_dir/upstream-sync-decision.py" consume "$SYNC_DIR/decision.json"
+  else
+    python3 "$trusted_dir/upstream-sync-state.py" claim "$target_ref" "${inputs[0]}" "${inputs[1]}" "${inputs[2]}" "$failure"
+  fi
   lease=$(pilot_commit "$description" "$head")
   azure_git push --force-with-lease="$pilot_ref:$head" origin "$lease:$pilot_ref" ||
     fail "Another sync reserved the pilot."
