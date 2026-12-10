@@ -117,6 +117,13 @@ class Pilot:
             resource = self.api(path, expand=True)
             view = resource.get("properties", {}).get("instanceView") or {}
             state = view.get("executionState")
+            channels = f"{view.get('error') or ''}\n{view.get('output') or ''}"
+            for encoded in re.findall(r"^T3_REPAIR_REPORT ([A-Za-z0-9+/=]{1,3000})$", channels, re.M):
+                report = json.loads(base64.b64decode(encoded, validate=True))
+                if (isinstance(report, dict) and set(report) == {"reply", "status"}
+                        and isinstance(report["reply"], str) and len(report["reply"]) <= 1000
+                        and isinstance(report["status"], str) and len(report["status"]) <= 40):
+                    (self.directory / "worker-report.json").write_text(json.dumps(report))
             if state == "Succeeded" and view.get("exitCode") == 0:
                 return view
             if state in {"Succeeded", "Failed", "TimedOut", "Canceled", "Cancelled"}:
@@ -226,9 +233,9 @@ def download_url():
     project = os.environ["SYSTEM_TEAMPROJECTID"]
     pipeline = os.environ["SYSTEM_DEFINITIONID"]
     run = os.environ["BUILD_BUILDID"]
-    attempt = os.environ["SYSTEM_JOBATTEMPT"]
+    artifact = os.environ["REPAIR_ARTIFACT"]
     url = (f"{os.environ['SYSTEM_COLLECTIONURI']}{project}/_apis/pipelines/{pipeline}"
-           f"/runs/{run}/artifacts?artifactName=upstream-repair-input-{attempt}&%24expand=signedContent"
+           f"/runs/{run}/artifacts?artifactName={artifact}&%24expand=signedContent"
            "&api-version=7.1-preview.1")
     return request(url, os.environ["SYSTEM_ACCESSTOKEN"])["signedContent"]["url"]
 
@@ -311,7 +318,8 @@ def current_worker_artifact():
 
 
 def collect(pilot, script, view, mode):
-    lines = (view.get("output") or "").strip().splitlines()
+    lines = [line for line in (view.get("output") or "").strip().splitlines()
+             if not line.startswith("T3_REPAIR_REPORT ")]
     if mode == "repair":
         if len(lines) != 2 or not re.fullmatch(r"T3_TURN [\w:%.-]+ [\w:%.-]+", lines[0], re.ASCII):
             raise RuntimeError("The pilot did not confirm a completed T3 turn.")
@@ -362,6 +370,15 @@ def main():
     if action == "repair":
         base, upstream, baseline = (directory / "inputs").read_text().splitlines()
         checksum = (directory / "input.sha256").read_text().strip()
+        mode = os.environ["TRIAL_MODE"]
+        parameters = {
+            "T3_SYNC_NAME": name, "T3_SYNC_ACTION": "repair",
+            "T3_SYNC_BASE": base, "T3_SYNC_UPSTREAM": upstream, "T3_SYNC_BASELINE": baseline,
+            "T3_SYNC_CHECKSUM": checksum, "T3_SYNC_MODE": mode,
+        }
+        failure = directory / "candidate-failure"
+        if failure.is_file():
+            parameters["T3_SYNC_FAILURE"] = failure.read_text().strip()
         try:
             run, source, archive, archive_sha, info_sha = current_worker_artifact()
             pilot.boot()
@@ -378,14 +395,9 @@ def main():
             if "Installation complete" not in (refreshed.get("output") or ""):
                 raise RuntimeError("The pilot did not confirm its T3 refresh.")
             print("Submitting the exact merge inputs to the pilot.", flush=True)
-            mode = os.environ["TRIAL_MODE"]
             download = download_url()
             pilot.guest_workspace_requested.touch()
-            view = pilot.run("repair", script, 1570, {
-                "T3_SYNC_NAME": name, "T3_SYNC_ACTION": "repair",
-                "T3_SYNC_BASE": base, "T3_SYNC_UPSTREAM": upstream, "T3_SYNC_BASELINE": baseline,
-                "T3_SYNC_CHECKSUM": checksum, "T3_SYNC_MODE": mode,
-            }, {"T3_SYNC_DOWNLOAD": download})
+            view = pilot.run("repair", script, 1570, parameters, {"T3_SYNC_DOWNLOAD": download})
             collect(pilot, script, view, mode)
         except Exception:
             try:

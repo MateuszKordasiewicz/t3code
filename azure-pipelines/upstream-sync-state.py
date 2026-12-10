@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Keep repair claims and run outcomes in Azure Git, outside the disposable VM.
+
+Uses the leased-ref publication pattern proved by the standalone decision trial.
+No answers are consumed: product decisions require a separately reviewed fix.
+"""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from datetime import datetime, timezone
+
+PREFIX = "refs/heads/sync/azure-upstream-control/"
+SHA = r"[0-9a-f]{40}"
+TARGET = r"refs/heads/(main|sync/azure-upstream-trial/[a-z0-9][a-z0-9-]{0,59})"
+
+
+def git(*args, data=None, check=True):
+    env = dict(os.environ)
+    token = env.pop("SYSTEM_ACCESSTOKEN", "")
+    if token:
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.extraheader",
+                   GIT_CONFIG_VALUE_0=f"AUTHORIZATION: bearer {token}")
+    result = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args],
+                            input=data, text=True, capture_output=True, env=env, timeout=120)
+    if check and result.returncode:
+        raise RuntimeError(f"Git {args[0]} failed (exit {result.returncode}); no credentials logged.")
+    return result
+
+
+def checked(value, pattern):
+    if not re.fullmatch(pattern, value):
+        raise ValueError("Invalid durable sync identity.")
+    return value
+
+
+def read(ref):
+    checked(ref, re.escape(PREFIX) + r"(repairs/[0-9a-f]{64}|runs/[1-9][0-9]*|reports/[1-9][0-9]*/[A-Za-z0-9_-]+|receipts/[0-9a-f]{64})")
+    remote = git("ls-remote", "origin", ref).stdout.strip()
+    if not remote:
+        return None, None
+    head = checked(remote.split()[0], SHA)
+    git("fetch", "--no-tags", "origin", ref)
+    size = int(git("cat-file", "-s", f"{head}:record.json").stdout)
+    if not 0 < size <= 32768:
+        raise ValueError("Invalid durable sync record size.")
+    return head, json.loads(git("show", f"{head}:record.json").stdout)
+
+
+def write(ref, record, previous=None):
+    payload = json.dumps(record, sort_keys=True, ensure_ascii=True) + "\n"
+    if len(payload.encode()) > 32768:
+        raise ValueError("Durable sync record exceeds its size limit.")
+    blob = git("hash-object", "-w", "--stdin", data=payload).stdout.strip()
+    tree = git("mktree", data=f"100644 blob {blob}\trecord.json\n").stdout.strip()
+    args = ["-p", previous] if previous else []
+    commit = git("-c", "user.name=T3 Code upstream sync", "-c",
+                 "user.email=t3code-upstream-sync@users.noreply.github.com",
+                 "commit-tree", tree, *args, "-m", "Record upstream sync state").stdout.strip()
+    result = git("-c", "push.followTags=false", "push", "--no-verify",
+                 f"--force-with-lease={ref}:{previous or ''}", "origin", f"{commit}:{ref}", check=False)
+    if result.returncode:
+        raise RuntimeError("Durable state publication lost its lease or failed; no repair is allowed.")
+    return commit
+
+
+def run_id():
+    return checked(os.environ["BUILD_BUILDID"], r"[1-9][0-9]*")
+
+
+def run_url(run):
+    return f"https://dev.azure.com/Instablinds/t3code/_build/results?buildId={run}"
+
+
+def identity(target, base, upstream, candidate):
+    return {"target": checked(target, TARGET), "base": checked(base, SHA),
+            "upstream": checked(upstream, SHA), "candidate": checked(candidate, SHA)}
+
+
+def key(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def claim(target, base, upstream, candidate, failure):
+    pins = identity(target, base, upstream, candidate)
+    ref = PREFIX + "repairs/" + key(pins)
+    head, record = read(ref)
+    if head:
+        raise RuntimeError(f"This exact candidate already reserved its one repair in {run_url(record['run'])}. "
+                           "Inspect that result and submit a reviewed fix; automatic repair will not repeat.")
+    if git("ls-remote", "origin", target).stdout.strip() != f"{base}\t{target}":
+        raise RuntimeError("Target changed before the repair claim; start a fresh pinned sync.")
+    record = {"schema": 1, "pins": pins, "run": run_id(), "failure": failure, "state": "repair-reserved"}
+    write(ref, record)
+    print(f"Reserved the single repair for {candidate}; durable record {ref}.")
+
+
+def finalize():
+    run = run_id()
+    statuses = {name: os.environ.get("RESULT_" + name.upper(), "") for name in
+                ("prepare", "validate", "repair", "replacement", "pr")}
+    allowed = {"Succeeded", "SucceededWithIssues", "Failed", "Canceled", "Skipped", ""}
+    if any(value not in allowed for value in statuses.values()):
+        raise ValueError("Unexpected Azure job status.")
+    target = checked(os.environ["TARGET_REF"], TARGET)
+    candidate = os.environ.get("CANDIDATE_COMMIT", "")
+    pins = identity(target, os.environ["CANDIDATE_BASE"], os.environ["UPSTREAM_COMMIT"], candidate) if candidate else None
+    state = "failed"
+    if statuses["pr"] == "Succeeded":
+        state = "validated-awaiting-policy"
+    elif statuses["prepare"] == "Succeeded" and statuses["validate"] == "Skipped":
+        state = "no-candidate"
+    failure = os.environ.get("VALIDATION_FAILURE", "")
+    if failure not in {"", "passed", "dependency-lockfile", "translation-catalog", "smoke-archive", "smoke-libatomic", "smoke-executable"}:
+        raise ValueError("Unexpected validation failure category.")
+    record = {"schema": 1, "run": run, "url": run_url(run), "target": target, "pins": pins,
+              "replacement": os.environ.get("REPLACEMENT_COMMIT", ""), "state": state,
+              "failure": failure, "jobs": statuses, "owner": "daily upstream maintainer",
+              "action": "Inspect the linked failed job and repair report. Resolve product choices with Mat; submit a reviewed fix on the current target. Do not retry a consumed repair claim.",
+              "reports": [line.split()[1] for line in git("ls-remote", "origin", PREFIX + "reports/" + run + "/*").stdout.splitlines()],
+              "recordedAt": datetime.now(timezone.utc).isoformat()}
+    if record["replacement"]:
+        checked(record["replacement"], SHA)
+    ref = PREFIX + "runs/" + run
+    head, previous = read(ref)
+    if head:
+        # A retry of the finalizer must not rewrite an earlier run outcome.
+        compare = lambda item: {k: v for k, v in item.items() if k != "recordedAt"}
+        if compare(previous) != compare(record):
+            raise RuntimeError("Run outcome already recorded with different contents; inspect the original record.")
+    else:
+        write(ref, record)
+    print(f"Durable upstream result: {state}; {record['url']}; {ref}")
+    if state == "failed":
+        raise RuntimeError("Upstream sync stopped. Durable failure evidence is available at the run link.")
+
+
+def inbox():
+    refs = git("ls-remote", "origin", PREFIX + "runs/*").stdout.splitlines()
+    latest = {}
+    for line in refs:
+        _, record = read(line.split()[1])
+        if record["state"] == "no-candidate":
+            continue
+        incident = key(record["pins"] or {"target": record["target"], "run": record["run"]})
+        if incident not in latest or int(record["run"]) > int(latest[incident]["run"]):
+            latest[incident] = record
+    notices = []
+    for incident, record in latest.items():
+        state = record["state"]
+        pins = record["pins"]
+        if pins and git("ls-remote", "origin", pins["target"]).stdout.strip():
+            history = ["--unshallow"] if git("rev-parse", "--is-shallow-repository").stdout.strip() == "true" else []
+            fetched = git("fetch", "--no-tags", *history, "origin", pins["target"], check=False)
+            if fetched.returncode == 0 and git("merge-base", "--is-ancestor", pins["upstream"], "FETCH_HEAD", check=False).returncode == 0:
+                state = "recovered"
+        _, receipt = read(PREFIX + "receipts/" + incident)
+        if receipt and receipt["state"] == state:
+            continue
+        # A routine successful candidate needs no alert unless a failure was reported.
+        if state != "failed" and not receipt:
+            continue
+        notices.append({"incident": incident, "state": state, "record": record})
+    print(json.dumps(notices, ensure_ascii=True).replace("##", "# #"))
+
+
+def save_report():
+    directory = Path(os.environ["SYNC_DIR"])
+    job = checked(os.environ["SYSTEM_JOBNAME"] + "-" + os.environ["SYSTEM_JOBATTEMPT"], r"[A-Za-z0-9_-]+")
+    record = {"schema": 1, "run": run_id(), "job": job, "untrustedWorkerReport": None,
+              "cleanup": {name: (directory / name).is_file() for name in
+                          ("pilot-start-requested", "pilot-deallocated", "pilot-guest-workspace-requested", "pilot-guest-workspace-cleaned", "pilot-released")}}
+    report = directory / "worker-report.json"
+    if report.is_file():
+        if report.stat().st_size > 8192:
+            raise ValueError("Worker report is too large.")
+        record["untrustedWorkerReport"] = json.loads(report.read_text())
+    ref = PREFIX + "reports/" + run_id() + "/" + job
+    head, previous = read(ref)
+    if head and previous != record:
+        raise RuntimeError("A different repair report is already recorded.")
+    if not head:
+        write(ref, record)
+    print(f"Persisted repair report and cleanup evidence at {ref}.")
+
+
+def verify_translations(baseline, replacement):
+    checked(baseline, SHA)
+    checked(replacement, SHA)
+    paths = git("diff", "--name-only", "-z", baseline, replacement).stdout.strip("\0").split("\0")
+    for path in paths:
+        if not re.fullmatch(r"apps/(web|mobile|desktop)/src/i18n/translations/(?!en\.json)[a-zA-Z-]+\.json", path):
+            raise RuntimeError("Translation repair changed a file outside non-English locale catalogs.")
+        def catalog(commit, name):
+            if int(git("cat-file", "-s", f"{commit}:{name}").stdout) > 2 * 1024 * 1024:
+                raise ValueError("Translation catalog is too large.")
+            mode = git("ls-tree", commit, "--", name).stdout.split()[0]
+            if mode != "100644":
+                raise ValueError("Translation catalog must remain a regular data file.")
+            return json.loads(git("show", f"{commit}:{name}").stdout)
+        before, after = catalog(baseline, path), catalog(replacement, path)
+        english = catalog(baseline, path.rsplit("/", 1)[0] + "/en.json")
+        if not isinstance(after, dict) or any(after.get(k) != v for k, v in before.items()):
+            raise RuntimeError("Translation repair modified or removed existing entries.")
+        if not set(before) < set(after) or not set(after) <= set(english):
+            raise RuntimeError("Translation repair must only add missing English catalog keys.")
+    print("Verified additive locale-only repair.")
+
+
+def acknowledge(incident, state, message_id):
+    checked(incident, r"[0-9a-f]{64}")
+    checked(state, r"failed|validated-awaiting-policy|recovered")
+    if not message_id or len(message_id) > 500 or any(ord(c) < 32 for c in message_id):
+        raise ValueError("A visible T3 message receipt is required.")
+    ref = PREFIX + "receipts/" + incident
+    head, previous = read(ref)
+    if previous and previous["state"] == state:
+        return
+    write(ref, {"state": state, "messageId": message_id}, head)
+    print("Saved notification receipt.")
+
+
+if __name__ == "__main__":
+    try:
+        command, *args = sys.argv[1:]
+        {"claim": claim, "finalize": finalize, "inbox": inbox, "ack": acknowledge, "verify-translations": verify_translations, "report": save_report}[command](*args)
+    except (RuntimeError, ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+        print(str(error).replace("##", "# #"), file=sys.stderr)
+        sys.exit(1)

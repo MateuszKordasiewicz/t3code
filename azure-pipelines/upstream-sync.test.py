@@ -38,6 +38,9 @@ class SyncTest(unittest.TestCase):
         self.git("init", "--bare", "-q", str(self.upstream))
         self.git("remote", "add", "origin", str(self.origin))
         self.git("config", f"url.{self.upstream}.insteadOf", "https://github.com/pingdotgg/t3code.git")
+        (self.repo / "pnpm-workspace.yaml").write_text("catalog:\n  vite-plus: 1.8.0\n")
+        (self.repo / "package.json").write_text('{"engines":{"node":"26.13.1"}}')
+        self.git("add", ".")
         self.common = self.commit("common\n")
         self.base = self.commit("azure\n")
         self.git("push", "origin", "HEAD:refs/heads/main", "HEAD:refs/heads/sync/azure-upstream-trial/fixture")
@@ -96,25 +99,42 @@ class SyncTest(unittest.TestCase):
                          (self.scratch / "input.sha256").read_text().strip())
         return (self.scratch / "inputs").read_text().splitlines()[2]
 
-    def return_candidate(self, baseline, contents, parents):
+    def return_candidate(self, baseline, contents, parents, path="conflict.txt"):
         guest = self.root / "guest"
         guest.mkdir(exist_ok=True)
         self.git("init", "-q", cwd=guest)
         self.git("config", "user.name", "Pilot test", cwd=guest)
         self.git("config", "user.email", "pilot-test@example.com", cwd=guest)
         self.git("fetch", str(self.scratch / "artifact" / "input.bundle"), "refs/t3-upstream/input", cwd=guest)
-        self.git("checkout", "--detach", self.base, cwd=guest)
-        (guest / "conflict.txt").write_text(contents)
-        self.git("add", "conflict.txt", cwd=guest)
+        self.git("checkout", "--force", "--detach", baseline, cwd=guest)
+        (guest / path).parent.mkdir(parents=True, exist_ok=True)
+        (guest / path).write_text(contents)
+        self.git("add", path, cwd=guest)
         tree = self.git("write-tree", cwd=guest).decode().strip()
         args = [arg for parent in parents for arg in ("-p", parent)]
-        commit = self.git("commit-tree", tree, *args, "-m", "repair", cwd=guest).decode().strip()
+        commit = self.git("commit-tree", tree, *args, "-m", f"repair {baseline}", cwd=guest).decode().strip()
         transfer = self.git("commit-tree", tree, "-p", baseline, "-m", "transfer", cwd=guest).decode().strip()
         pack = self.git("pack-objects", "--stdout", "--revs", "--thin",
                         input=f"{commit}\n{transfer}\n^{baseline}\n".encode(), cwd=guest)
         (self.scratch / "repaired.pack").write_bytes(pack)
         (self.scratch / "repaired.commit").write_text(commit + "\n")
         return commit
+
+    def failed_candidate(self):
+        merge = self.prepare_conflict()
+        candidate = self.return_candidate(merge, "azure and upstream\n", [self.base, self.source])
+        self.assert_success(self.sync("publish"))
+        self.scratch = self.root / "candidate-repair"
+        self.env["SYNC_DIR"] = str(self.scratch)
+        self.env.update({
+            "CANDIDATE_COMMIT": candidate,
+            "CANDIDATE_REF": f"refs/heads/sync/azure-upstream/trial/42/{candidate}",
+            "CANDIDATE_BASE": self.base,
+            "CANDIDATE_TREE": self.git("rev-parse", f"{candidate}^{{tree}}").decode().strip(),
+            "UPSTREAM_COMMIT": self.source,
+            "VALIDATION_FAILURE": "dependency-lockfile",
+        })
+        return candidate
 
     def test_conflict_dry_run_and_disabled_schedule_do_not_prepare_a_repair(self):
         for env in ({"DRY_RUN": "true"}, {
@@ -263,7 +283,7 @@ class SyncTest(unittest.TestCase):
                          upstream_commits[49])
 
     def test_pilot_reservation_is_held_until_deallocation_is_verified(self):
-        self.scratch.mkdir()
+        self.prepare_conflict()
         self.assert_success(self.sync("acquire-pilot"))
         result = self.sync("acquire-pilot", BUILD_BUILDID="43")
         self.assertEqual(result.returncode, 1)
@@ -281,10 +301,12 @@ class SyncTest(unittest.TestCase):
         commands.write_text("")
         self.assert_success(self.sync("release-pilot"))
 
-        self.assert_success(self.sync("acquire-pilot", BUILD_BUILDID="43"))
+        result = self.sync("acquire-pilot", BUILD_BUILDID="43")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already reserved its one repair", result.stderr)
 
     def test_pilot_fallback_cannot_release_after_unconfirmed_guest_cleanup(self):
-        self.scratch.mkdir()
+        self.prepare_conflict()
         self.assert_success(self.sync("acquire-pilot"))
         for marker in ("pilot-start-requested", "pilot-guest-workspace-requested"):
             (self.scratch / marker).touch()
@@ -326,6 +348,120 @@ class SyncTest(unittest.TestCase):
         (self.scratch / "pilot-guest-workspace-cleaned").touch()
         pilot.cleanup("unused")
         self.assert_success(self.sync("release-pilot"))
+
+    def test_candidate_repair_starts_at_the_failed_merge_and_preserves_both_parents(self):
+        candidate = self.failed_candidate()
+        bare_repo = self.root / "candidate.git"
+        control_head = self.git("rev-parse", "HEAD")
+        self.assert_success(self.sync("fetch-candidate", T3_CANDIDATE_GIT_DIR=str(bare_repo)))
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=bare_repo).decode().strip(), candidate)
+        self.assertEqual(self.git("rev-parse", "--is-bare-repository", cwd=bare_repo).strip(), b"true")
+        self.assertEqual(self.git("rev-parse", "HEAD"), control_head)
+        self.assertNotIn(b"http.extraheader", self.git("config", "--list", cwd=bare_repo))
+        self.assertEqual(self.git("remote", cwd=bare_repo), b"")
+        self.assertFalse((bare_repo / "FETCH_HEAD").exists())
+        self.assertFalse((bare_repo / "conflict.txt").exists())
+
+        self.assert_success(self.sync("prepare-candidate-repair"))
+        self.assertEqual((self.scratch / "candidate-failure").read_text(), "dependency-lockfile\n")
+        worker = Path(__file__).with_name("upstream-sync-guest.sh").read_text().split(
+            "<<'WORKER'\n", 1,
+        )[1].split("\nWORKER\n", 1)[0]
+        work = self.scratch / "work"
+        work.mkdir()
+        (self.scratch / "input.bundle").symlink_to(self.scratch / "artifact" / "input.bundle")
+        fake_cli = self.scratch / "t3"
+        fake_cli.write_text("""#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+  serve) mkdir -p "$3/userdata"; touch "$3/userdata/server-runtime.json"; exec sleep 60 ;;
+  project) ;;
+  thread)
+    cat > "$PROMPT_CAPTURE"
+    test "$(git rev-parse HEAD)" = "$CANDIDATE_COMMIT"
+    if git rev-parse --verify --quiet MERGE_HEAD; then exit 1; fi
+    test "$(cat conflict.txt)" = 'azure and upstream'
+    echo 'corrected candidate' > conflict.txt
+    git add conflict.txt
+    echo '{"status":"completed","threadId":"fixture-thread","runId":"fixture-run"}'
+    ;;
+esac
+""")
+        fake_cli.chmod(0o700)
+        prompt = self.scratch / "prompt"
+        worker_bin = self.scratch / "bin"
+        worker_bin.mkdir()
+        curl = worker_bin / "curl"
+        curl.write_text("#!/bin/sh\ncat <<'INSTALL'\nmkdir -p \"$VP_HOME/bin\"\nprintf '#!/bin/sh\\nexit 0\\n' > \"$VP_HOME/bin/vp\"\nchmod +x \"$VP_HOME/bin/vp\"\nINSTALL\n")
+        curl.chmod(0o700)
+        result = subprocess.run(
+            ["bash", "-c", worker.replace("/opt/t3/current/t3", str(fake_cli)), "worker",
+             str(work), self.base, self.source, candidate, "repair", "dependency-lockfile"],
+            env={**self.env, "PROMPT_CAPTURE": str(prompt), "PATH": f"{worker_bin}:{self.env['PATH']}"}, capture_output=True, text=True,
+        )
+        self.assert_success(result)
+        self.assertIn(f"candidate {candidate}", prompt.read_text())
+        self.assertIn("Frozen dependency installation rejected the pnpm workspace lockfile.", prompt.read_text())
+        for output in ("candidate.commit", "candidate.pack"):
+            (work / output).rename(self.scratch / output.replace("candidate", "repaired"))
+        replacement = (self.scratch / "repaired.commit").read_text().strip()
+        self.assert_success(self.sync("publish"))
+        self.assertEqual(self.git("show", "-s", "--format=%P", replacement).decode().strip(),
+                         f"{self.base} {self.source}")
+        self.assertEqual(self.git("show", f"{replacement}:conflict.txt"), b"corrected candidate\n")
+        for sha in (candidate, replacement):
+            self.assertIn(sha.encode(), self.git("ls-remote", "origin", f"refs/heads/sync/azure-upstream/trial/42/{sha}"))
+
+    def test_candidate_repair_rejects_unknown_failure_wrong_pins_and_stale_target(self):
+        self.failed_candidate()
+        for env, diagnostic in (
+            ({"VALIDATION_FAILURE": "registry DNS failure"}, "recognized candidate failure"),
+            ({"VALIDATION_FAILURE": "smoke-server"}, "recognized candidate failure"),
+            ({"DRY_RUN": "true"}, "Pilot repair is disabled"),
+            ({"CANDIDATE_TREE": "0" * 40}, "verified tree and parents"),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                result = self.sync("prepare-candidate-repair", **env)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(diagnostic, result.stdout)
+                self.assertFalse(self.scratch.exists())
+
+        self.assert_success(self.sync("prepare-candidate-repair"))
+        self.git("push", "origin", f"+{self.common}:refs/heads/sync/azure-upstream-trial/fixture")
+        result = self.sync("acquire-pilot")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("target or the candidate moved", result.stdout)
+        self.assertFalse((self.scratch / "pilot-lease").exists())
+
+    def test_candidate_repair_rejects_same_tree_changed_checks_and_moved_candidate(self):
+        candidate = self.failed_candidate()
+        self.assert_success(self.sync("prepare-candidate-repair"))
+        parents = [self.base, self.source]
+        for path, contents, diagnostic in (
+            ("conflict.txt", "azure and upstream\n", "same tree"),
+            ("azure-pipelines/upstream-sync.yml", "changed\n", "changed the Azure pipeline"),
+            ("scripts/smoke-cli-archive.ts", "changed\n", "changed the CLI archive smoke checks"),
+        ):
+            with self.subTest(path=path):
+                replacement = self.return_candidate(candidate, contents, parents, path)
+                result = self.sync("publish")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(diagnostic, result.stdout)
+                self.assertNotIn(replacement.encode(), self.git("ls-remote", "origin", "refs/heads/sync/azure-upstream/*"))
+        self.return_candidate(candidate, "fixed\n", parents)
+        self.git("push", "origin", f"+{self.base}:{self.env['CANDIDATE_REF']}")
+        result = self.sync("publish")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("target or the candidate moved", result.stdout)
+
+    def test_released_candidate_reservation_cannot_be_reacquired_in_the_same_run(self):
+        self.failed_candidate()
+        self.assert_success(self.sync("prepare-candidate-repair"))
+        self.assert_success(self.sync("acquire-pilot"))
+        self.assert_success(self.sync("release-pilot"))
+        result = self.sync("acquire-pilot", SYSTEM_JOBATTEMPT="2")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("already reserved its candidate repair", result.stdout)
 
 
 class WorkerRefreshTest(unittest.TestCase):
