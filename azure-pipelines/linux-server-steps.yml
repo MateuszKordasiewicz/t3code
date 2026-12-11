@@ -52,14 +52,14 @@ steps:
         node apps/server/node_modules/playwright-core/cli.js install-deps chromium
       fi
     displayName: Install Chromium for candidate tests
-    condition: and(succeeded(), ne('${{ parameters.sourceBase }}', ''))
+    condition: and(succeeded(), ne(variables['upstreamSourceBase'], ''))
 
   - bash: |
       set -euo pipefail
       vp run check:changed "$T3_SOURCE_BASE" --timeout 2400
       vp run i18n:check
     displayName: Check candidate changes and translations
-    condition: and(succeeded(), ne('${{ parameters.sourceBase }}', ''))
+    condition: and(succeeded(), ne(variables['upstreamSourceBase'], ''))
     env:
       T3_SOURCE_BASE: ${{ parameters.sourceBase }}
 

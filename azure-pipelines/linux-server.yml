@@ -30,6 +30,7 @@ variables:
   # Increases by one per run of this pipeline; becomes the last version field.
   runNumber: $[counter('t3code-linux-server', 1)]
   T3CODE_TELEMETRY_CHANNEL: dev
+  upstreamSourceBase: ""
 
 jobs:
   - job: linux_server
@@ -45,4 +46,14 @@ jobs:
           and(succeeded(), eq(variables['Build.Reason'], 'PullRequest'),
               startsWith(variables['System.PullRequest.SourceBranch'], 'refs/heads/sync/azure-upstream/'))
 
+      - bash: bash azure-pipelines/verify-upstream-merge.sh require-base
+        displayName: Require the verified base for upstream checks
+        condition: |
+          and(succeeded(), eq(variables['Build.Reason'], 'PullRequest'),
+              startsWith(variables['System.PullRequest.SourceBranch'], 'refs/heads/sync/azure-upstream/'))
+        env:
+          T3_SOURCE_BASE: $(upstreamSourceBase)
+
       - template: linux-server-steps.yml
+        parameters:
+          sourceBase: $(upstreamSourceBase)

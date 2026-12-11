@@ -15,3 +15,12 @@ if [[ "${parents[0]}" != "$base" ]] ||
   exit 1
 fi
 echo "Azure is validating candidate $candidate against its original target $base."
+
+if [[ "${1:-}" == require-base ]]; then
+  if [[ "${T3_SOURCE_BASE:-}" != "$base" ]]; then
+    echo '##vso[task.logissue type=error]Candidate checks did not receive the verified upstream base.'
+    exit 1
+  fi
+else
+  printf '##vso[task.setvariable variable=upstreamSourceBase]%s\n' "$base"
+fi
