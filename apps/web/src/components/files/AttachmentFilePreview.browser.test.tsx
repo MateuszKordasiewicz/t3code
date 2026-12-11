@@ -995,8 +995,8 @@ describe("large text preview recovery", () => {
             if (columnIndex === 34) return wrappedTwelveWords;
           }
           if (columnIndex === 33 && rowIndex % 3 === 1) return forcedEightLines;
-          // Wide lowercase glyphs that wrap without spaces or newlines.
-          if (rowIndex === 2 && columnIndex === 34) return "m".repeat(11);
+          // Keep the unbroken text wider than a column even with narrow CI fallback fonts.
+          if (rowIndex === 2 && columnIndex === 34) return "m".repeat(32);
           return `r${rowIndex + 1}-c${columnIndex}`;
         }),
       ),
