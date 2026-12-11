@@ -299,6 +299,66 @@ else
     git add pnpm-lock.yaml
   fi
   git diff --quiet || exit 23
+  seconds=$((deadline - SECONDS))
+  ((seconds > 0)) || exit 124
+  if ! HOME="$work/vite-home" timeout --kill-after=5 "$seconds" python3 - "$baseline" "$work/formatter" \
+    > "$work/format.log" 2>&1 <<'PYFORMAT'
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True)
+
+paths = [path for path in git("diff", "--cached", "--name-only", "--diff-filter=AM", "-z", sys.argv[1]).split("\0")
+         if re.fullmatch(r"apps/(web|mobile|desktop)/src/i18n/translations/(?!en\.json)[a-zA-Z-]+\.json", path)]
+if not paths:
+    sys.exit(0)
+
+def catalog(path):
+    file = Path(path)
+    if file.is_symlink() or not file.is_file() or file.stat().st_size > 2 * 1024 * 1024:
+        raise ValueError("Locale formatting requires a bounded regular file")
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Locale catalog contains duplicate keys")
+        return result
+    value = json.loads(file.read_text(), object_pairs_hook=unique)
+    if not isinstance(value, dict):
+        raise ValueError("Locale catalog must be an object")
+    return json.dumps(value, sort_keys=True, ensure_ascii=True)
+
+before = {path: catalog(path) for path in paths}
+version = re.search(r"^  vite-plus: ([0-9]+\.[0-9]+\.[0-9]+)$", git("show", ":pnpm-workspace.yaml"), re.M)
+if not version:
+    raise ValueError("Candidate formatter version is not pinned")
+version = version[1]
+node_version = json.loads(git("show", ":package.json"))["engines"]["node"]
+subprocess.run(["vp", "env", "use", node_version], check=True)
+package = Path("node_modules/vite-plus")
+if not package.exists():
+    tool = Path(sys.argv[2])
+    tool.mkdir()
+    (tool / "package.json").write_text('{"private":true}\n')
+    subprocess.run(["npm", "install", "--prefix", str(tool), "--ignore-scripts", "--no-package-lock",
+                    "--no-audit", "--no-fund", "vite-plus@" + version], cwd=tool, check=True)
+    package.parent.mkdir(exist_ok=True)
+    package.symlink_to(tool / "node_modules/vite-plus", target_is_directory=True)
+if json.loads((package / "package.json").read_text())["version"] != version:
+    raise ValueError("Installed formatter does not match candidate pin")
+subprocess.run(["node", str(package / "bin/vp"), "fmt", *paths], check=True)
+if any(catalog(path) != before[path] for path in paths):
+    raise ValueError("Locale formatting changed translation content")
+subprocess.run(["git", "add", "--", *paths], check=True)
+print(f"Formatted {len(paths)} repaired locale catalogs without changing their content.")
+PYFORMAT
+  then
+    exit 26
+  fi
+  git diff --quiet || exit 23
   tree=$(git write-tree)
   parents=(-p "$base" -p "$upstream")
 fi
@@ -362,6 +422,7 @@ PY
   23) guest_error 'unstaged tracked changes remain' ;;
   24) guest_error 't3 turn requested input' ;;
   25) guest_error 'lockfile consistency check or repair failed' ;;
+  26) guest_error 'repaired locale formatting or content verification failed' ;;
   *) guest_error 'guest checkout or t3 worker failed' ;;
 esac
 
