@@ -227,7 +227,8 @@ def notices(target=None, include_receipted=False):
         pins = record["pins"]
         if pins and git("ls-remote", "origin", pins["target"]).stdout.strip():
             history = ["--unshallow"] if git("rev-parse", "--is-shallow-repository").stdout.strip() == "true" else []
-            fetched = git("fetch", "--no-tags", *history, "origin", pins["target"], check=False)
+            # Ancestry needs every commit, but no file trees or blobs from this large repository.
+            fetched = git("fetch", "--no-tags", "--filter=tree:0", *history, "origin", pins["target"], check=False)
             if fetched.returncode == 0 and git("merge-base", "--is-ancestor", pins["upstream"], "FETCH_HEAD", check=False).returncode == 0:
                 state = "recovered"
         _, receipt = read(PREFIX + "receipts/" + incident)

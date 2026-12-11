@@ -134,6 +134,23 @@ class StateTest(unittest.TestCase):
         notices = json.loads(self.success(self.state("inbox")))
         self.assertEqual(notices[0]["state"], "recovered")
 
+    def test_fresh_inbox_verifies_recovery_without_downloading_target_files(self):
+        self.assertNotEqual(self.state("finalize").returncode, 0)
+        notice = json.loads(self.success(self.state("inbox")))[0]
+        self.success(self.state("ack", notice["incident"], "failed", "t3-visible-failure"))
+        blob = self.git("rev-parse", "HEAD:file").strip()
+        self.git("push", "-q", "origin", "HEAD:main")
+        self.git("config", "--file", str(self.origin / "config"), "uploadpack.allowFilter", "true")
+        fresh = self.root / "inbox"
+        self.git("init", "-q", str(fresh))
+        self.repo = fresh
+        self.git("remote", "add", "origin", self.origin.as_uri())
+        notices = json.loads(self.success(self.state("inbox")))
+        self.assertEqual(notices[0]["state"], "recovered")
+        objects = self.git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)").splitlines()
+        self.assertIn(self.upstream, objects)
+        self.assertNotIn(blob, objects)
+
     def test_question_report_survives_worker_directory_deletion(self):
         import shutil
         directory = self.root / "repair"
