@@ -172,9 +172,13 @@ const makeTildeProviderFixtures = Effect.fn(
 });
 
 describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
-  const layerBaseDeps = ServerConfig.layerTest(process.cwd(), {
-    prefix: "provider-instance-registry-test",
-  }).pipe(
+  // Version lookups must stop before ServerConfig removes their npm cache directory.
+  const layerBaseDeps = ProviderLatestVersions.layer.pipe(
+    Layer.provideMerge(
+      ServerConfig.layerTest(process.cwd(), {
+        prefix: "provider-instance-registry-test",
+      }),
+    ),
     Layer.provideMerge(
       Layer.mock(CodexManagedTokenBroker.CodexManagedTokenBroker)({
         endpoint: Effect.succeed("unused-private-pipe"),
@@ -205,7 +209,6 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         ProviderEventLoggers.NoOpProviderEventLoggers,
       ),
     ),
-    Layer.provideMerge(ProviderLatestVersions.layer),
     Layer.provideMerge(McpProviderSessions.layer),
     Layer.provideMerge(ProviderInstallationGate.layer),
     Layer.provideMerge(ModelManifest.layerTest),
@@ -447,6 +450,38 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       expect(unavailable?.availability).toBe("unavailable");
       expect(unavailable?.unavailableReason).toBe(reason);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("closes version lookups before removing their cache directory", () =>
+    Effect.gen(function* () {
+      let cacheDirectoryPresentAtLookupExit = false;
+      yield* Effect.gen(function* () {
+        const { baseDir } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const versions = yield* ProviderLatestVersions.ProviderLatestVersions;
+        const started = yield* Deferred.make<void>();
+        yield* versions
+          .cached(
+            "fixture-lifetime",
+            Deferred.succeed(started, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.ensuring(
+                fs.exists(baseDir).pipe(
+                  Effect.orDie,
+                  Effect.tap((exists) =>
+                    Effect.sync(() => {
+                      cacheDirectoryPresentAtLookupExit = exists;
+                    }),
+                  ),
+                ),
+              ),
+            ),
+          )
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(started);
+      }).pipe(Effect.scoped, Effect.provide(layerBaseDeps));
+      expect(cacheDirectoryPresentAtLookupExit).toBe(true);
+    }),
   );
 
   it.live("runs Codex and Claude readiness probes from configured tilde paths", () =>
