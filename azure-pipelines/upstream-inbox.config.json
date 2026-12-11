@@ -1,0 +1,5 @@
+{
+  "repository": "/var/home/instablinds/code/t3code",
+  "python": "/usr/bin/python3",
+  "environmentFile": "/var/home/instablinds/.t3/userdata/environment-id"
+}

@@ -211,12 +211,12 @@ def finalize():
         raise RuntimeError("Upstream sync stopped. Durable failure evidence is available at the run link.")
 
 
-def inbox():
+def notices(target=None, include_receipted=False):
     refs = git("ls-remote", "origin", PREFIX + "runs/*").stdout.splitlines()
     latest = {}
     for line in refs:
         _, record = read(line.split()[1])
-        if record["state"] == "no-candidate":
+        if record["state"] == "no-candidate" or (target and record["target"] != target):
             continue
         incident = key(record["pins"] or {"target": record["target"], "run": record["run"]})
         if incident not in latest or int(record["run"]) > int(latest[incident]["run"]):
@@ -231,13 +231,20 @@ def inbox():
             if fetched.returncode == 0 and git("merge-base", "--is-ancestor", pins["upstream"], "FETCH_HEAD", check=False).returncode == 0:
                 state = "recovered"
         _, receipt = read(PREFIX + "receipts/" + incident)
-        if receipt and receipt["state"] == state:
+        if receipt and receipt["state"] == state and not include_receipted:
             continue
         # A routine successful candidate needs no alert unless a failure was reported.
         if state != "failed" and not receipt:
             continue
-        notices.append({"incident": incident, "state": state, "action": next_action(state), "record": record})
-    print(json.dumps(notices, ensure_ascii=True).replace("##", "# #"))
+        notice = {"incident": incident, "state": state, "action": next_action(state), "record": record}
+        if include_receipted:
+            notice["receipt"] = receipt
+        notices.append(notice)
+    return notices
+
+
+def inbox():
+    print(json.dumps(notices(), ensure_ascii=True).replace("##", "# #"))
 
 
 def save_report():
