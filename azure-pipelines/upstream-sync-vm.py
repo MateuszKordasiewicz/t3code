@@ -394,7 +394,7 @@ def safe_failure(error):
         "The pilot Git pack checksum does not match.",
     }:
         return message
-    if re.fullmatch(r"Timed out waiting for pilot command (?:repair|report(?:-[0-4])?)\.", message):
+    if re.fullmatch(r"Timed out waiting for pilot command (?:repair|part-[0-9]{1,3}|report(?:-[0-4])?)\.", message):
         return message
     if re.fullmatch(r"Azure returned HTTP [0-9]{3} for (?:GET|PUT|DELETE)\.", message):
         return message
@@ -449,13 +449,16 @@ def collect(pilot, script, view, mode):
     deadline = time.monotonic() + 1200
     pack = bytearray()
     for chunk, offset in enumerate(range(0, size, CHUNK)):
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             raise RuntimeError("Timed out retrieving the pilot's candidate.")
         result = pilot.run(f"part-{chunk}", script, 20, {
             "T3_SYNC_NAME": pilot.name,
             "T3_SYNC_ACTION": "read",
             "T3_SYNC_PART": str(chunk),
-        })
+        }, observation_seconds=min(120, remaining))
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Timed out retrieving the pilot's candidate.")
         for channel in ("output", "error"):
             pack.extend(base64.b64decode((result.get(channel) or "").strip(), validate=True))
         if len(pack) != min(offset + CHUNK, size):

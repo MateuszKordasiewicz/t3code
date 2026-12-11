@@ -223,7 +223,7 @@ class ReportTest(unittest.TestCase):
             directory = self.work
             name = "t3-upstream-42-1"
             calls = 0
-            def run(_self, suffix, script, seconds, parameters):
+            def run(_self, suffix, script, seconds, parameters, **kwargs):
                 _self.calls += 1
                 offset = int(parameters["T3_SYNC_PART"]) * vm.CHUNK
                 return {"output": base64.b64encode(payload[offset:offset + 2800]).decode(),
@@ -236,6 +236,56 @@ class ReportTest(unittest.TestCase):
         view["output"] = f"T3_TURN worker run\nT3_REPAIR_OK {'a' * 40} {'b' * 64} {512 * 1024 + 1}"
         with self.assertRaisesRegex(RuntimeError, "pack limit"):
             vm.collect(pilot, "guest", view, "repair")
+
+    def test_candidate_read_observes_arm_handoff_without_resubmission_or_budget_extension(self):
+        spec = importlib.util.spec_from_file_location("vm", ROOT / "upstream-sync-vm.py")
+        vm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vm)
+        for chunks, ready_after, delete_delay, elapsed, submissions, succeeds in (
+            (1, 64, 0, 64, 1, True),
+            (1, 1000, 0, 120, 1, False),
+            (11, 116, 0, 1200, 11, False),
+            (1, 0, 1200, 1200, 1, False),
+        ):
+            with self.subTest(chunks=chunks, ready_after=ready_after, delete_delay=delete_delay):
+                for filename in ("repaired.pack", "repaired.commit"):
+                    (self.work / filename).unlink(missing_ok=True)
+                with patch.object(vm.subprocess, "check_output", return_value="test"):
+                    pilot = vm.Pilot(self.work, "t3-upstream-42-1")
+                clock, submitted, calls = [0], [0], []
+                payload = b"x" * (chunks * vm.CHUNK)
+                view = {"output": f"T3_TURN worker run\nT3_REPAIR_OK {'a' * 40} {hashlib.sha256(payload).hexdigest()} {len(payload)}"}
+                def sleep(seconds):
+                    clock[0] += seconds
+                def api(path, method="GET", body=None, **kwargs):
+                    calls.append(method)
+                    if method == "PUT":
+                        self.assertEqual(body["properties"]["timeoutInSeconds"], 20)
+                        submitted[0] = clock[0]
+                    if method == "GET":
+                        result = {"executionState": "Running"}
+                        if clock[0] - submitted[0] >= ready_after:
+                            result = {"executionState": "Succeeded", "exitCode": 0,
+                                      "output": base64.b64encode(b"x" * vm.CHUNK).decode()}
+                        return {"properties": {"instanceView": result}}
+                    if method == "DELETE":
+                        clock[0] += delete_delay
+                    return {}
+                with (patch.object(pilot, "api", side_effect=api),
+                      patch.object(vm.time, "monotonic", side_effect=lambda: clock[0]),
+                      patch.object(vm.time, "sleep", side_effect=sleep)):
+                    if succeeds:
+                        vm.collect(pilot, "read-only candidate", view, "repair")
+                        self.assertEqual((self.work / "repaired.pack").read_bytes(), payload)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "Timed out") as failure:
+                            vm.collect(pilot, "read-only candidate", view, "repair")
+                        self.assertEqual(vm.safe_failure(failure.exception), str(failure.exception))
+                        self.assertFalse((self.work / "repaired.pack").exists())
+                        self.assertFalse((self.work / "repaired.commit").exists())
+                self.assertEqual(clock[0], elapsed)
+                self.assertEqual(calls.count("PUT"), submissions)
+                self.assertEqual(calls[-1], "DELETE")
 
 
 if __name__ == "__main__":

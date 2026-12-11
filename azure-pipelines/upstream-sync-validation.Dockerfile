@@ -1,6 +1,6 @@
 FROM docker.io/library/ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      build-essential ca-certificates curl git jq libatomic1 patchelf python3 \
+      build-essential ca-certificates curl git jq libatomic1 openssh-client patchelf python3 \
       libasound2t64 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 \
       libcups2t64 libdbus-1-3 libdrm2 libgbm1 libnspr4 libnss3 libx11-6 \
       libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
