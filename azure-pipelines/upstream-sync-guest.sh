@@ -17,6 +17,19 @@ with (work / "turn.json").open() as source:
 report = {key: data.get(key) for key in ("threadId", "runId", "status", "reply")}
 report["questions"] = []
 try:
+    with (work / "format-failure.json").open() as source:
+        failure = json.loads(source.read(1025))
+    if (failure.get("stage") in ("select-paths", "read-catalogs", "read-pins", "select-node",
+                                 "install-formatter", "verify-formatter", "format-catalogs",
+                                 "verify-content", "stage-catalogs")
+            and failure.get("cause") in ("operation-incomplete", "invalid-data", "tool-not-found",
+                                         "command-failed", "filesystem-error", "unexpected-error")):
+        report["formattingFailure"] = {key: failure[key] for key in ("stage", "cause")}
+        if type(failure.get("exitCode")) is int and -255 <= failure["exitCode"] <= 255:
+            report["formattingFailure"]["exitCode"] = failure["exitCode"]
+except (OSError, ValueError, AttributeError, TypeError):
+    pass
+try:
     db = work / "t3-home/userdata/statev2.sqlite"
     with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=1) as connection:
         rows = connection.execute("""
@@ -47,6 +60,7 @@ encoded = json.dumps(report, ensure_ascii=True).encode()
 if len(encoded) > 24576:
     encoded = json.dumps({"threadId": data.get("threadId"), "runId": data.get("runId"),
                           "status": data.get("status"),
+                          "formattingFailure": report.get("formattingFailure"),
                           "captureError": "Worker report exceeds the 24 KiB limit; no answer may be applied"}).encode()
 sys.stdout.buffer.write(encoded)
 PYREPORT
@@ -309,12 +323,36 @@ import subprocess
 import sys
 from pathlib import Path
 
+diagnostic = Path(sys.argv[2]).parent / "format-failure.json"
+stage = "select-paths"
+
+def phase(name):
+    global stage
+    stage = name
+    diagnostic.write_text(json.dumps({"stage": stage, "cause": "operation-incomplete"}))
+
+def failed(kind, error, traceback):
+    cause = ("command-failed" if isinstance(error, subprocess.CalledProcessError) else
+             "tool-not-found" if isinstance(error, FileNotFoundError) else
+             "filesystem-error" if isinstance(error, OSError) else
+             "invalid-data" if isinstance(error, (ValueError, KeyError, TypeError)) else
+             "unexpected-error")
+    record = {"stage": stage, "cause": cause}
+    if isinstance(error, subprocess.CalledProcessError):
+        record["exitCode"] = error.returncode
+    diagnostic.write_text(json.dumps(record))
+    sys.__excepthook__(kind, error, traceback)
+
+sys.excepthook = failed
+phase(stage)
+
 def git(*args):
     return subprocess.check_output(["git", *args], text=True)
 
 paths = [path for path in git("diff", "--cached", "--name-only", "--diff-filter=AM", "-z", sys.argv[1]).split("\0")
          if re.fullmatch(r"apps/(web|mobile|desktop)/src/i18n/translations/(?!en\.json)[a-zA-Z-]+\.json", path)]
 if not paths:
+    diagnostic.unlink()
     sys.exit(0)
 
 def catalog(path):
@@ -331,15 +369,19 @@ def catalog(path):
         raise ValueError("Locale catalog must be an object")
     return json.dumps(value, sort_keys=True, ensure_ascii=True)
 
+phase("read-catalogs")
 before = {path: catalog(path) for path in paths}
+phase("read-pins")
 version = re.search(r"^  vite-plus: ([0-9]+\.[0-9]+\.[0-9]+)$", git("show", ":pnpm-workspace.yaml"), re.M)
 if not version:
     raise ValueError("Candidate formatter version is not pinned")
 version = version[1]
 node_version = json.loads(git("show", ":package.json"))["engines"]["node"]
+phase("select-node")
 subprocess.run(["vp", "env", "use", node_version], check=True)
 package = Path("node_modules/vite-plus")
 if not package.exists():
+    phase("install-formatter")
     tool = Path(sys.argv[2])
     tool.mkdir()
     (tool / "package.json").write_text('{"private":true}\n')
@@ -347,12 +389,17 @@ if not package.exists():
                     "--no-audit", "--no-fund", "vite-plus@" + version], cwd=tool, check=True)
     package.parent.mkdir(exist_ok=True)
     package.symlink_to(tool / "node_modules/vite-plus", target_is_directory=True)
+phase("verify-formatter")
 if json.loads((package / "package.json").read_text())["version"] != version:
     raise ValueError("Installed formatter does not match candidate pin")
+phase("format-catalogs")
 subprocess.run(["node", str(package / "bin/vp"), "fmt", *paths], check=True)
+phase("verify-content")
 if any(catalog(path) != before[path] for path in paths):
     raise ValueError("Locale formatting changed translation content")
+phase("stage-catalogs")
 subprocess.run(["git", "add", "--", *paths], check=True)
+diagnostic.unlink()
 print(f"Formatted {len(paths)} repaired locale catalogs without changing their content.")
 PYFORMAT
   then
