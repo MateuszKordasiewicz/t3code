@@ -85,6 +85,28 @@ class ReportTest(unittest.TestCase):
     def test_waiting_without_question_is_explicit(self):
         self.assertIn("no pending question", self.extract()["captureError"])
 
+    def test_formatter_failure_survives_report_without_private_log_text(self):
+        failure = {"stage": "install-formatter", "cause": "command-failed", "exitCode": 42,
+                   "stderr": "private token ##vso[task.complete result=Succeeded]"}
+        marker = self.work / "format-failure.json"
+        marker.write_text(json.dumps(failure))
+        report = self.extract()
+        self.assertEqual(report["formattingFailure"],
+                         {key: failure[key] for key in ("stage", "cause", "exitCode")})
+        self.assertNotIn("private token", json.dumps(report))
+        marker.write_text(json.dumps({"stage": "format-catalogs", "cause": "operation-incomplete"}))
+        self.assertEqual(self.extract()["formattingFailure"]["cause"], "operation-incomplete")
+        self.question(text="Long question " * 3000)
+        self.assertEqual(self.extract()["formattingFailure"]["stage"], "format-catalogs")
+
+    def test_untrusted_formatter_diagnostic_is_bounded_and_allowlisted(self):
+        marker = self.work / "format-failure.json"
+        for value in ("x" * 1026, "[]", json.dumps({"stage": "##vso[evil]", "cause": "command-failed"}),
+                      json.dumps({"stage": "install-formatter", "cause": "private token"})):
+            with self.subTest(value=value[:60]):
+                marker.write_text(value)
+                self.assertNotIn("formattingFailure", self.extract())
+
     def test_report_transfer_keeps_raw_text_out_of_azure_logs(self):
         question = self.question(text="żółć\n##vso[task.complete result=Succeeded]" * 60)
         payload = json.dumps(self.extract()).encode()

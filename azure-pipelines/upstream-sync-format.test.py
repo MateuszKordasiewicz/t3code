@@ -42,10 +42,16 @@ name = Path(sys.argv[0]).name
 with Path(os.environ['CALLS']).open('a') as stream:
     print(json.dumps([name, *sys.argv[1:]]), file=stream)
 if name == 'npm':
+    if os.environ.get('INSTALL_FAIL'):
+        print('private diagnostic ##vso[task.complete result=Succeeded]', file=sys.stderr)
+        sys.exit(42)
     tool = Path(sys.argv[sys.argv.index('--prefix') + 1]) / 'node_modules/vite-plus'
     tool.mkdir(parents=True)
     (tool / 'package.json').write_text(json.dumps({'version': os.environ.get('INSTALLED_VERSION', '1.8.0')}))
 if name == 'node':
+    if os.environ.get('FORMAT_KILL'):
+        os.kill(os.getppid(), 9)
+        sys.exit(0)
     if os.environ.get('FORMAT_FAIL'):
         sys.exit(1)
     for path in sys.argv[3:]:
@@ -89,6 +95,26 @@ if name == 'node':
         self.assertEqual(calls[1][-1], "vite-plus@1.8.0")
         self.assertIn("--ignore-scripts", calls[1])
         self.assertEqual(calls[2][3:], [LOCALE + "pl.json"])
+        self.assertFalse((self.work / "format-failure.json").exists())
+
+    def test_failed_install_retains_stage_and_exit_without_raw_output(self):
+        self.repair()
+        staged = self.git("write-tree")
+        result = self.run_format(INSTALL_FAIL="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("private diagnostic", result.stderr)
+        failure = json.loads((self.work / "format-failure.json").read_text())
+        self.assertEqual(failure, {"stage": "install-formatter", "cause": "command-failed", "exitCode": 42})
+        self.assertEqual(self.git("write-tree"), staged)
+
+    def test_interrupted_formatter_leaves_the_last_stage_for_cleanup(self):
+        self.repair()
+        staged = self.git("write-tree")
+        result = self.run_format(FORMAT_KILL="1")
+        self.assertEqual(result.returncode, -9)
+        self.assertEqual(json.loads((self.work / "format-failure.json").read_text()),
+                         {"stage": "format-catalogs", "cause": "operation-incomplete"})
+        self.assertEqual(self.git("write-tree"), staged)
 
     def test_content_change_or_formatter_failure_cannot_enter_candidate_index(self):
         self.repair()
@@ -99,11 +125,15 @@ if name == 'node':
                 result = self.run_format(**env)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.git("write-tree"), staged)
+                failure = json.loads((self.work / "format-failure.json").read_text())
+                self.assertEqual(failure["stage"], "verify-content" if "ALTER_CONTENT" in env else "format-catalogs")
+                self.assertEqual(failure["cause"], "invalid-data" if "ALTER_CONTENT" in env else "command-failed")
 
     def test_missing_repaired_locales_need_no_formatter_and_wrong_version_stops(self):
         result = self.run_format()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.calls.exists())
+        self.assertFalse((self.work / "format-failure.json").exists())
         self.repair()
         staged = self.git("write-tree")
         result = self.run_format(INSTALLED_VERSION="1.7.0")
@@ -118,6 +148,8 @@ if name == 'node':
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("duplicate keys", result.stderr)
         self.assertFalse(self.calls.exists())
+        self.assertEqual(json.loads((self.work / "format-failure.json").read_text()),
+                         {"stage": "read-catalogs", "cause": "invalid-data"})
 
 
 if __name__ == "__main__":
