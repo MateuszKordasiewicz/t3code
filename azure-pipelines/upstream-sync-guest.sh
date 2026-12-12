@@ -20,8 +20,8 @@ try:
     with (work / "format-failure.json").open() as source:
         failure = json.loads(source.read(1025))
     if (failure.get("stage") in ("select-paths", "read-catalogs", "read-pins", "select-node",
-                                 "install-formatter", "verify-formatter", "format-catalogs",
-                                 "verify-content", "stage-catalogs")
+                                 "install-formatter", "verify-formatter", "format-files",
+                                 "verify-content", "stage-files")
             and failure.get("cause") in ("operation-incomplete", "invalid-data", "tool-not-found",
                                          "command-failed", "filesystem-error", "unexpected-error")):
         report["formattingFailure"] = {key: failure[key] for key in ("stage", "cause")}
@@ -349,16 +349,22 @@ phase(stage)
 def git(*args):
     return subprocess.check_output(["git", *args], text=True)
 
-paths = [path for path in git("diff", "--cached", "--name-only", "--diff-filter=AM", "-z", sys.argv[1]).split("\0")
-         if re.fullmatch(r"apps/(web|mobile|desktop)/src/i18n/translations/(?!en\.json)[a-zA-Z-]+\.json", path)]
+changed = git("diff", "--cached", "--name-only", "--diff-filter=AM", "-z", sys.argv[1]).split("\0")
+catalogs = [path for path in changed
+            if re.fullmatch(r"apps/(web|mobile|desktop)/src/i18n/translations/(?!en\.json)[a-zA-Z-]+\.json", path)]
+sources = [path for path in changed if re.fullmatch(r"apps/(web|mobile|desktop)/src/.+\.tsx", path)]
+paths = catalogs + sources
 if not paths:
     diagnostic.unlink()
     sys.exit(0)
 
-def catalog(path):
+for path in paths:
     file = Path(path)
     if file.is_symlink() or not file.is_file() or file.stat().st_size > 2 * 1024 * 1024:
-        raise ValueError("Locale formatting requires a bounded regular file")
+        raise ValueError("Formatting requires a bounded regular file")
+
+def catalog(path):
+    file = Path(path)
     def unique(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
@@ -370,7 +376,7 @@ def catalog(path):
     return json.dumps(value, sort_keys=True, ensure_ascii=True)
 
 phase("read-catalogs")
-before = {path: catalog(path) for path in paths}
+before = {path: catalog(path) for path in catalogs}
 phase("read-pins")
 version = re.search(r"^  vite-plus: ([0-9]+\.[0-9]+\.[0-9]+)$", git("show", ":pnpm-workspace.yaml"), re.M)
 if not version:
@@ -392,15 +398,15 @@ if not package.exists():
 phase("verify-formatter")
 if json.loads((package / "package.json").read_text())["version"] != version:
     raise ValueError("Installed formatter does not match candidate pin")
-phase("format-catalogs")
+phase("format-files")
 subprocess.run(["node", str(package / "bin/vp"), "fmt", *paths], check=True)
 phase("verify-content")
-if any(catalog(path) != before[path] for path in paths):
+if any(catalog(path) != before[path] for path in catalogs):
     raise ValueError("Locale formatting changed translation content")
-phase("stage-catalogs")
+phase("stage-files")
 subprocess.run(["git", "add", "--", *paths], check=True)
 diagnostic.unlink()
-print(f"Formatted {len(paths)} repaired locale catalogs without changing their content.")
+print(f"Formatted {len(sources)} repaired TSX files and {len(catalogs)} locale catalogs; translation content preserved.")
 PYFORMAT
   then
     exit 26
@@ -469,7 +475,7 @@ PY
   23) guest_error 'unstaged tracked changes remain' ;;
   24) guest_error 't3 turn requested input' ;;
   25) guest_error 'lockfile consistency check or repair failed' ;;
-  26) guest_error 'repaired locale formatting or content verification failed' ;;
+  26) guest_error 'repaired file formatting or content verification failed' ;;
   *) guest_error 'guest checkout or t3 worker failed' ;;
 esac
 
