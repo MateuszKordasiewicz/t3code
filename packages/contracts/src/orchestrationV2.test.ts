@@ -13,6 +13,7 @@ import {
 } from "./index.ts";
 import {
   latestProviderTurnForAttempt,
+  OrchestrationV2Command,
   OrchestrationV2CheckpointFileSummary,
   OrchestrationV2FileSearchResult,
   repositoryRewindCheckpoint,
@@ -32,6 +33,7 @@ import {
 
 const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 
+const decodeOrchestrationV2Command = Schema.decodeUnknownSync(OrchestrationV2Command);
 const decodeOrchestrationV2TurnItemJson = Schema.decodeUnknownSync(OrchestrationV2TurnItemJson);
 const encodeOrchestrationV2TurnItemJson = Schema.encodeSync(OrchestrationV2TurnItemJson);
 const decodeOrchestrationV2Subagent = Schema.decodeUnknownSync(OrchestrationV2Subagent);
@@ -49,6 +51,15 @@ const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
 );
 
 describe("orchestration V2 contracts", () => {
+  it.each([
+    { type: "thread.triage-label.set", label: { kind: "my-move", note: "Review the change" } },
+    { type: "thread.triage-label.set", label: null },
+    { type: "thread.tool-overrides.set", toolOverrides: { skills: { review: false } } },
+  ])("decodes $type independently", (fields) => {
+    const command = { commandId: "command-1", threadId: "thread-1", ...fields };
+    expect(decodeOrchestrationV2Command(command)).toEqual(command);
+  });
+
   it("keeps explicit repository choices when decoding a launch workspace", () => {
     const decodeWorkspace = Schema.decodeUnknownSync(OrchestrationV2ThreadLaunchWorkspaceStrategy);
     const workspace = { type: "worktree", baseRef: "main" };

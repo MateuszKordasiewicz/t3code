@@ -9,6 +9,7 @@ import {
   ProjectId,
   type ScopedProjectRef,
 } from "@t3tools/contracts";
+import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 
 import type { IssueGraphGroupBy } from "./issueGraph.logic";
 
@@ -48,7 +49,11 @@ const DEFAULT_ISSUE_LIST_PREFERENCES = {
 
 const STORAGE_KEY = "t3.issues.preferences";
 
-const BoundedPreference = Schema.String.check(Schema.isMaxLength(200));
+const TEXT_MAX = 200;
+const LABELS_MAX = 20;
+const BoundedPreference = Schema.String.check(Schema.isMaxLength(TEXT_MAX));
+const bounded = (value: string) =>
+  value.slice(0, splitsSurrogatePair(value, TEXT_MAX) ? TEXT_MAX - 1 : TEXT_MAX);
 export const IssueListPreferencesSchema = Schema.Struct({
   who: IssueInvolvement,
   status: IssueListState,
@@ -66,7 +71,7 @@ export const IssueListPreferencesSchema = Schema.Struct({
   issueProject: Schema.optional(ProjectId),
   host: Schema.optional(BoundedPreference),
   q: Schema.optional(BoundedPreference),
-  label: Schema.optional(Schema.Array(BoundedPreference).check(Schema.isMaxLength(20))),
+  label: Schema.optional(Schema.Array(BoundedPreference).check(Schema.isMaxLength(LABELS_MAX))),
   assignee: Schema.optional(BoundedPreference),
   order: Schema.optional(Schema.Literal("created")),
   view: Schema.optional(Schema.Literal("graph")),
@@ -114,10 +119,10 @@ export function issueListPreferences(search: IssueListPreferences): IssueListPre
       ? { hideProjects: search.hideProjects.slice(0, ISSUE_LIST_MAX_EXCLUDED_PROJECTS) }
       : {}),
     ...(project ? { issueServer: project.environmentId, issueProject: project.projectId } : {}),
-    ...(search.host ? { host: search.host } : {}),
-    ...(search.q ? { q: search.q } : {}),
-    ...(search.label?.length ? { label: search.label } : {}),
-    ...(search.assignee ? { assignee: search.assignee } : {}),
+    ...(search.host ? { host: bounded(search.host) } : {}),
+    ...(search.q ? { q: bounded(search.q) } : {}),
+    ...(search.label?.length ? { label: search.label.slice(0, LABELS_MAX).map(bounded) } : {}),
+    ...(search.assignee ? { assignee: bounded(search.assignee) } : {}),
     ...(search.order ? { order: search.order } : {}),
     ...(search.view ? { view: search.view } : {}),
     ...(search.group ? { group: search.group } : {}),
