@@ -94,10 +94,10 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(report["formattingFailure"],
                          {key: failure[key] for key in ("stage", "cause", "exitCode")})
         self.assertNotIn("private token", json.dumps(report))
-        marker.write_text(json.dumps({"stage": "format-catalogs", "cause": "operation-incomplete"}))
+        marker.write_text(json.dumps({"stage": "format-files", "cause": "operation-incomplete"}))
         self.assertEqual(self.extract()["formattingFailure"]["cause"], "operation-incomplete")
         self.question(text="Long question " * 3000)
-        self.assertEqual(self.extract()["formattingFailure"]["stage"], "format-catalogs")
+        self.assertEqual(self.extract()["formattingFailure"]["stage"], "format-files")
 
     def test_untrusted_formatter_diagnostic_is_bounded_and_allowlisted(self):
         marker = self.work / "format-failure.json"

@@ -1,4 +1,4 @@
-"""Exercise the guest's locale-only formatting boundary with disposable Git repos."""
+"""Exercise the guest's repaired-file formatting boundary with disposable Git repos."""
 import json
 import os
 import subprocess
@@ -55,6 +55,9 @@ if name == 'node':
     if os.environ.get('FORMAT_FAIL'):
         sys.exit(1)
     for path in sys.argv[3:]:
+        if path.endswith('.tsx'):
+            Path(path).write_text(Path(path).read_text().replace('if (\\n  !page\\n) return;', 'if (!page) return;'))
+            continue
         value = json.loads(Path(path).read_text())
         if os.environ.get('ALTER_CONTENT'):
             value['existing'] = 'Changed'
@@ -107,13 +110,34 @@ if name == 'node':
         self.assertEqual(failure, {"stage": "install-formatter", "cause": "command-failed", "exitCode": 42})
         self.assertEqual(self.git("write-tree"), staged)
 
+    def test_repaired_tsx_is_formatted_but_unmodified_source_is_not(self):
+        source = "apps/web/src/components/issue/IssuesPage.tsx"
+        untouched = "apps/web/src/components/Untouched.tsx"
+        raw = "if (\n  !page\n) return;\n"
+        for path in (source, untouched):
+            file = self.repo / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(raw)
+        self.git("add", ".")
+        self.git("commit", "-qm", "source baseline")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        (self.repo / source).write_text(raw + "loadPage();\n")
+        self.git("add", source)
+        result = self.run_format()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git("show", ":" + source), "if (!page) return;\nloadPage();\n")
+        self.assertEqual((self.repo / untouched).read_text(), raw)
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+        self.assertEqual(calls[-1][3:], [source])
+        self.assertEqual(self.git("diff", "--name-only"), "")
+
     def test_interrupted_formatter_leaves_the_last_stage_for_cleanup(self):
         self.repair()
         staged = self.git("write-tree")
         result = self.run_format(FORMAT_KILL="1")
         self.assertEqual(result.returncode, -9)
         self.assertEqual(json.loads((self.work / "format-failure.json").read_text()),
-                         {"stage": "format-catalogs", "cause": "operation-incomplete"})
+                         {"stage": "format-files", "cause": "operation-incomplete"})
         self.assertEqual(self.git("write-tree"), staged)
 
     def test_content_change_or_formatter_failure_cannot_enter_candidate_index(self):
@@ -126,7 +150,7 @@ if name == 'node':
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.git("write-tree"), staged)
                 failure = json.loads((self.work / "format-failure.json").read_text())
-                self.assertEqual(failure["stage"], "verify-content" if "ALTER_CONTENT" in env else "format-catalogs")
+                self.assertEqual(failure["stage"], "verify-content" if "ALTER_CONTENT" in env else "format-files")
                 self.assertEqual(failure["cause"], "invalid-data" if "ALTER_CONTENT" in env else "command-failed")
 
     def test_missing_repaired_locales_need_no_formatter_and_wrong_version_stops(self):
