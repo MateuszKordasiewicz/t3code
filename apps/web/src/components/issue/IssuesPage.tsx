@@ -7,6 +7,7 @@ import {
   issueFilterScopes,
   issueLabelsSeen,
   issueTrackerKey,
+  createIssuePageRereader,
   type HeldIssuePage,
 } from "@t3tools/client-runtime/issue-list";
 import { issueTrackerDetailText } from "@t3tools/client-runtime/state/issue-trackers";
@@ -14,6 +15,7 @@ import { issueEntryKey } from "@t3tools/client-runtime/state/issues";
 import type {
   EnvironmentId,
   IssueInvolvement,
+  IssueListCursors,
   IssueListInput,
   IssueListSort,
   IssueListState,
@@ -254,39 +256,46 @@ export function IssuesPage() {
   );
 
   const [pages, setPages] = useState<ReadonlyMap<EnvironmentId, HeldIssuePage>>(new Map());
-  const held = holdIssuePages(list.answers, pages);
+  const held = holdIssuePages(list.answers, pages, JSON.stringify(targets));
   const shown = filterIssuePages(held, projectVisibility, search.host?.toLowerCase());
   const loadPage = useAtomCommand(issueEnvironment.listPage, { reportFailure: false });
+  const readPage = async (environmentId: EnvironmentId, cursors: IssueListCursors) => {
+    const input = targets.find((target) => target.environmentId === environmentId)?.input;
+    if (!input) return { failure: m(msg("The next page failed.")) };
+    const result = await loadPage({ environmentId, input: { ...input, cursors } });
+    if (result._tag !== "Failure") return result.value;
+    const failure = squashAtomCommandFailure(result);
+    return {
+      failure: failure instanceof Error ? failure.message : m(msg("The next page failed.")),
+    };
+  };
+  const [rereadPages] = useState(createIssuePageRereader);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A refreshed first page reads the pages "Load more" had reached again from the server, so they show what changed.
+  useEffect(() => {
+    rereadPages(held, readPage, (environmentId, next) =>
+      setPages((current) => new Map(current).set(environmentId, next)),
+    );
+  });
   const [loadingMore, setLoadingMore] = useState<string | null>(null);
   // One tracker group's button carries on that tracker's scopes only.
   const loadMore = async (environmentId: EnvironmentId, host: string) => {
     const page = held.get(environmentId);
     const visiblePage = shown.get(environmentId);
-    const input = targets.find((target) => target.environmentId === environmentId)?.input;
-    if (!page || !visiblePage || !input || loadingMore !== null) return;
-    const cursors = issueCursorsForHost(visiblePage.nextCursors, host);
-    if (Object.keys(cursors).length === 0) return;
+    const cursors = visiblePage ? issueCursorsForHost(visiblePage.nextCursors, host) : {};
+    if (
+      !page ||
+      !visiblePage ||
+      page.rereading ||
+      Object.keys(cursors).length === 0 ||
+      loadingMore !== null
+    )
+      return;
     setLoadingMore(`${environmentId} ${host}`);
-    const result = await loadPage({ environmentId, input: { ...input, cursors } });
+    const result = await readPage(environmentId, cursors);
     setLoadingMore(null);
-    const failure = result._tag === "Failure" ? squashAtomCommandFailure(result) : null;
-    setPages((current) => {
-      const next = new Map(current);
-      next.set(
-        environmentId,
-        continueIssuePage(
-          page,
-          result._tag === "Failure"
-            ? {
-                failure:
-                  failure instanceof Error ? failure.message : m(msg("The next page failed.")),
-              }
-            : result.value,
-          cursors,
-        ),
-      );
-      return next;
-    });
+    setPages((current) =>
+      new Map(current).set(environmentId, continueIssuePage(page, result, cursors)),
+    );
   };
 
   const groups = groupIssues(shown, debouncedQuery, projects, search.order ?? "updated");
