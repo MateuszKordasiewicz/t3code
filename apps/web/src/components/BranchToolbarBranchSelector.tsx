@@ -915,6 +915,8 @@ export function BranchToolbarBranchSelector({
           <ThreadPullRequestBadgeControl
             render={<ComposerControl size="xs" />}
             badge={prBadge}
+            environmentId={environmentId}
+            projectId={serverThread?.projectId ?? null}
             pullRequests={serverThread?.pullRequests ?? []}
             number={prNumber}
             url={prUrl}
