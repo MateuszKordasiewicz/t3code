@@ -140,7 +140,7 @@ export function IssueThreadStatusButton({
       params: buildThreadRouteParams(scopeThreadRef(environmentId, thread.id)),
     });
   const statusLabel = (status: IssueThreadStatus) =>
-    status === "running" ? gt("Running") : status === "idle" ? gt("Idle") : gt("Done");
+    status === "running" ? gt`Running` : status === "idle" ? gt`Idle` : gt`Done`;
 
   if (!answered) return null;
   if (primary === null) {
@@ -148,7 +148,7 @@ export function IssueThreadStatusButton({
     return (
       <Button size="xs" variant="default" disabled={pending} onClick={start}>
         <SquarePenIcon aria-hidden />
-        {gt("Start thread")}
+        {gt`Start thread`}
       </Button>
     );
   }
@@ -171,36 +171,36 @@ export function IssueThreadStatusButton({
     );
   };
   return (
-    <Group aria-label={gt("Linked threads")}>
+    <Group aria-label={gt`Linked threads`}>
       <Tooltip>
         <TooltipTrigger
           render={<Button size="xs" variant="outline" onClick={() => open(primary)} />}
         >
           <PrimaryIcon aria-hidden />
           {primary.status === "running"
-            ? gt("Thread running")
+            ? gt`Thread running`
             : primary.status === "idle"
-              ? gt("Thread idle")
-              : gt("Thread done")}
+              ? gt`Thread idle`
+              : gt`Thread done`}
         </TooltipTrigger>
         <TooltipPopup>{primary.title}</TooltipPopup>
       </Tooltip>
       <GroupSeparator />
       <Menu>
         <MenuTrigger
-          render={<Button size="icon-xs" variant="outline" aria-label={gt("Linked threads")} />}
+          render={<Button size="icon-xs" variant="outline" aria-label={gt`Linked threads`} />}
         >
           <ChevronDownIcon aria-hidden />
         </MenuTrigger>
         <MenuPopup align="end">
           <MenuGroup>
-            <MenuGroupLabel>{gt("Linked threads")}</MenuGroupLabel>
+            <MenuGroupLabel>{gt`Linked threads`}</MenuGroupLabel>
             {threadItem(primary)}
             {earlier.length > 0 ? (
               <MenuSub>
                 <MenuSubTrigger>
                   <MenuItemLabel>
-                    {gt("Earlier threads ({count})", { count: earlier.length })}
+                    {gt`Earlier threads (${{ count: earlier.length }})`}
                   </MenuItemLabel>
                 </MenuSubTrigger>
                 <MenuSubPopup>{earlier.map(threadItem)}</MenuSubPopup>
@@ -217,7 +217,7 @@ export function IssueThreadStatusButton({
                 }
               >
                 <PlayIcon aria-hidden />
-                <MenuItemLabel>{gt("Resume in a new thread")}</MenuItemLabel>
+                <MenuItemLabel>{gt`Resume in a new thread`}</MenuItemLabel>
                 <MenuItemDetail>{shellOf(resumable.id)?.branch ?? resumable.title}</MenuItemDetail>
               </MenuItem>
             </>
@@ -227,7 +227,7 @@ export function IssueThreadStatusButton({
               <MenuSeparator />
               <MenuItem disabled={pending} onClick={start}>
                 <SquarePenIcon aria-hidden />
-                {gt("Start another thread")}
+                {gt`Start another thread`}
               </MenuItem>
             </>
           ) : null}

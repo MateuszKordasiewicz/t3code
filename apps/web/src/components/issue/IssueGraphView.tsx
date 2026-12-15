@@ -1,5 +1,5 @@
 import type { EnvironmentIssueEntry } from "@t3tools/client-runtime/issue-list";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, plural, part, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { useId, useState } from "react";
 
@@ -63,7 +63,7 @@ function RegionLabel({ region }: { region: IssueGraphRegion }) {
           {region.root?.displayKey ?? region.label}
         </span>
         <span className="truncate text-foreground">
-          {region.root ? region.root.title : gt("Parent not in this list")}
+          {region.root ? region.root.title : gt`Parent not in this list`}
         </span>
       </>
     );
@@ -78,12 +78,12 @@ function RegionLabel({ region }: { region: IssueGraphRegion }) {
           ? resolve(known.plural)
           : region.label
             ? capitalise(region.label)
-            : gt("No type", { $context: "issue type" })
+            : gt({ context: "issue type" })`No type`
         : known
           ? resolve(known.loose)
           : region.label
-            ? gt("Loose {type} issues", { type: region.label })
-            : gt("Other issues");
+            ? gt`Loose ${{ type: region.label }} issues`
+            : gt`Other issues`;
   return <span className="truncate text-foreground">{text}</span>;
 }
 
@@ -91,7 +91,8 @@ function IssueCount({ count }: { count: number }) {
   const gt = useGT();
   return (
     <span className="shrink-0 text-xs font-normal text-muted-foreground">
-      · {gt("{count, plural, one {{count} issue} other {{count} issues}}", { count })}
+      ·{" "}
+      {gt`${plural({ count }, { one: part`${{ count }} issue`, other: part`${{ count }} issues` })}`}
     </span>
   );
 }
@@ -127,7 +128,7 @@ export function IssueGraphView({
   };
 
   return (
-    <div role="group" aria-label={gt("Issue graph")} className="border-t border-border">
+    <div role="group" aria-label={gt`Issue graph`} className="border-t border-border">
       <IssueGraphLegend />
       {projects.map((project) => {
         const projectOpen = !collapsed.projects.includes(project.id);
@@ -291,7 +292,7 @@ function IssueGraphCard({
   const blockers = (entry.dependsOnKeys ?? []).filter((key) => key !== entry.key);
   const threadStatus = useIssueThreadStatus(entry.environmentId, entry);
   const blockedBy = externalBlockers
-    ? gt("Blocked by {keys}", { keys: externalBlockers.keys.join(", ") })
+    ? gt`Blocked by ${{ keys: externalBlockers.keys.join(", ") }}`
     : null;
   const card = (
     <button
@@ -325,9 +326,7 @@ function IssueGraphCard({
         {entry.priority === undefined ? null : (
           <span className="shrink-0 rounded bg-muted px-1 font-mono text-2xs leading-4 text-muted-foreground">
             <span aria-hidden>P{entry.priority}</span>
-            <span className="sr-only">
-              {gt("Priority {priority}", { priority: entry.priority })}
-            </span>
+            <span className="sr-only">{gt`Priority ${{ priority: entry.priority }}`}</span>
           </span>
         )}
       </span>
@@ -351,7 +350,7 @@ function IssueGraphCard({
         </span>
       ) : null}
       {blockers.length > 0 ? (
-        <span className="sr-only">{gt("Blocked by {keys}", { keys: blockers.join(", ") })}</span>
+        <span className="sr-only">{gt`Blocked by ${{ keys: blockers.join(", ") }}`}</span>
       ) : null}
     </button>
   );

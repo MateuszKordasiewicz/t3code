@@ -55,19 +55,19 @@ export function IssueGraphLegend() {
           />
         </svg>
         <span className="min-w-0">
-          {gt("Sub-task", { $context: "issue graph legend: parent-child link" })}
+          {gt({ context: "issue graph legend: parent-child link" })`Sub-task`}
         </span>
       </span>
       <span className={item}>
         <DependencyMark tone="open" />
         <span className="min-w-0">
-          {gt("Open dependency", { $context: "issue graph legend: link from an open blocker" })}
+          {gt({ context: "issue graph legend: link from an open blocker" })`Open dependency`}
         </span>
       </span>
       <span className={item}>
         <DependencyMark tone="closed" />
         <span className="min-w-0">
-          {gt("Closed dependency", { $context: "issue graph legend: link from a closed blocker" })}
+          {gt({ context: "issue graph legend: link from a closed blocker" })`Closed dependency`}
         </span>
       </span>
     </div>

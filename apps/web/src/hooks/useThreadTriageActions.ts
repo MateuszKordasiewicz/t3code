@@ -27,9 +27,9 @@ export function useThreadTriageActions() {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Failed to update the thread label"),
+          title: gt`Failed to update the thread label`,
           description:
-            thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+            thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
         }),
       );
     }
