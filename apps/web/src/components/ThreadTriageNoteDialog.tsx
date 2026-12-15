@@ -77,7 +77,7 @@ function ThreadTriageNoteDialog(props: { readonly initial: string }) {
                 autoFocus
                 id={`${id}-note`}
                 maxLength={THREAD_TRIAGE_NOTE_MAX_LENGTH}
-                placeholder={gt("e.g. try PR #49")}
+                placeholder={gt`e.g. try PR #49`}
                 value={note}
                 onChange={(event) => setNote(event.target.value)}
               />

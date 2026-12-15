@@ -3,6 +3,7 @@ import { msg, useGT, useMessages } from "gt-react";
 
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { PullRequestCompactFilterMenu } from "../pullRequest/PullRequestCompactFilterMenu";
+import type { Unresolved } from "~/i18n/messages";
 import type { PullRequestFilterOption } from "../pullRequest/PullRequestListFilters";
 import { resolveFilterOptions } from "../pullRequest/pullRequestListOptions";
 import type { IssueGraphGroupBy } from "./issueGraph.logic";
@@ -12,10 +13,10 @@ const GROUP_OPTIONS = [
   { value: "type", label: msg("Issue type"), Icon: ShapesIcon },
   {
     value: "status",
-    label: msg("Status", { $context: "issue graph grouping" }),
+    label: msg({ context: "issue graph grouping" })`Status`,
     Icon: CircleDotIcon,
   },
-] as const satisfies ReadonlyArray<PullRequestFilterOption<IssueGraphGroupBy>>;
+] as const satisfies ReadonlyArray<Unresolved<PullRequestFilterOption<IssueGraphGroupBy>>>;
 
 /** The list or graph switch, and the graph's grouping while the graph is shown. */
 export function IssueViewControls({
@@ -36,7 +37,7 @@ export function IssueViewControls({
   return (
     <>
       <ToggleGroup
-        aria-label={gt("Issue view")}
+        aria-label={gt`Issue view`}
         variant="outline"
         value={[view]}
         onValueChange={(value) => {
@@ -44,16 +45,16 @@ export function IssueViewControls({
           if (next === "list" || next === "graph") onView(next);
         }}
       >
-        <Toggle aria-label={gt("Show issues as a list")} title={gt("List")} value="list">
+        <Toggle aria-label={gt`Show issues as a list`} title={gt`List`} value="list">
           <ListIcon aria-hidden />
         </Toggle>
-        <Toggle aria-label={gt("Show issues as a graph")} title={gt("Graph")} value="graph">
+        <Toggle aria-label={gt`Show issues as a graph`} title={gt`Graph`} value="graph">
           <NetworkIcon aria-hidden />
         </Toggle>
       </ToggleGroup>
       {view === "graph" && currentGroup ? (
         <PullRequestCompactFilterMenu
-          label={gt("Group by")}
+          label={gt`Group by`}
           triggerIcon={<currentGroup.Icon aria-hidden className="size-4" />}
           triggerLabel={currentGroup.label}
           outlined

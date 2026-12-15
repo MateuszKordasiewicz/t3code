@@ -24,7 +24,7 @@ const blockedCopy = {
   "thread-busy": msg("The original thread is still working."),
   "worktree-unavailable": msg("The original Git worktree or branch could not be verified."),
   "worktree-busy": msg("Another thread is using the original worktree."),
-} satisfies Record<Exclude<IssueContinuationResult["status"], "ready">, ReturnType<typeof msg>>;
+} satisfies Record<Exclude<IssueContinuationResult["status"], "ready">, string>;
 
 export function useIssueContinuation(environmentId: EnvironmentId) {
   const router = useRouter();

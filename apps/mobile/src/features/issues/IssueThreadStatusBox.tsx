@@ -4,7 +4,7 @@ import {
   createIssueThreadAtoms,
   issueThreadIndexKey,
 } from "@t3tools/client-runtime/issue-thread-status";
-import { msg, useGT, useMessages } from "gt-react-native";
+import { msg, plural, part, n, useGT, useMessages } from "gt-react-native";
 import { Pressable } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -18,8 +18,8 @@ const { openIssueThreadsAtom } = createIssueThreadAtoms(
   environmentThreadShells.quietThreadShellsAtom,
 );
 
-const WORKING_LABEL = msg("Working", { $context: "thread status" });
-const WAITING_LABEL = msg("Waiting", { $context: "thread status" });
+const WORKING_LABEL = msg({ context: "thread status" })`Working`;
+const WAITING_LABEL = msg({ context: "thread status" })`Waiting`;
 
 /** The thread list's look for a status; the list draws working and waiting as an icon alone. */
 function statusAppearance(status: IssueThreadBoxStatus) {
@@ -51,15 +51,13 @@ export function useIssueThreadStatusBox(item: EnvironmentIssueEntry) {
   const label = m(appearance.label);
   const more =
     box.others > 0
-      ? gt("{count, plural, one {# more linked thread} other {# more linked threads}}", {
-          count: box.others,
-        })
+      ? gt`${plural({ count: box.others }, { one: part`${n} more linked thread`, other: part`${n} more linked threads` })}`
       : null;
   return {
     others: box.others,
     appearance,
     label,
-    accessibilityLabel: [gt("Open thread {title}", { title: box.thread.title }), label, more]
+    accessibilityLabel: [gt`Open thread ${{ title: box.thread.title }}`, label, more]
       .filter(Boolean)
       .join(", "),
     target: {

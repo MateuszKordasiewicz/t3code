@@ -6,7 +6,7 @@ import {
 } from "@t3tools/client-runtime/issue-thread-status";
 import type { EnvironmentId, ThreadIssueKey } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { useGT, useMessages } from "gt-react";
+import { plural, part, n, useGT, useMessages } from "gt-react";
 
 import { cn } from "~/lib/utils";
 import { environmentThreadShells } from "~/state/threads";
@@ -97,9 +97,7 @@ export function IssueThreadStatusBoxView({
   const label = resolve(status.label);
   const more =
     others > 0
-      ? gt("{count, plural, one {# more linked thread} other {# more linked threads}}", {
-          count: others,
-        })
+      ? gt`${plural({ count: others }, { one: part`${n} more linked thread`, other: part`${n} more linked threads` })}`
       : null;
   return (
     <Tooltip>
@@ -107,7 +105,7 @@ export function IssueThreadStatusBoxView({
         render={
           <button
             type="button"
-            aria-label={[gt("Open thread {title}", { title: thread.title }), label, more]
+            aria-label={[gt`Open thread ${{ title: thread.title }}`, label, more]
               .filter(Boolean)
               .join(", ")}
             onClick={() =>
