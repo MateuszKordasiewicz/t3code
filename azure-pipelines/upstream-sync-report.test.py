@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import sqlite3
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -98,6 +99,37 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(self.extract()["formattingFailure"]["cause"], "operation-incomplete")
         self.question(text="Long question " * 3000)
         self.assertEqual(self.extract()["formattingFailure"]["stage"], "format-files")
+
+    def test_catalog_diagnostic_survives_teardown_and_oversized_question(self):
+        detail = {"path": "apps/mobile/src/i18n/translations/zh.json",
+                  "reason": "json-syntax", "sha256": "a" * 64, "line": 12, "column": 3}
+        failure = {"stage": "read-catalogs", "cause": "invalid-data", "catalog": detail}
+        (self.work / "format-failure.json").write_text(json.dumps(failure))
+        self.question(text="Long question " * 3000)
+        report = self.extract()
+        self.assertEqual(report["formattingFailure"], failure)
+        with tempfile.TemporaryDirectory(prefix="t3-durable-report-") as durable:
+            saved = Path(durable) / "worker-report.json"
+            saved.write_text(json.dumps(report))
+            self.connection.close()
+            shutil.rmtree(self.work)
+            self.assertEqual(json.loads(saved.read_text())["formattingFailure"], failure)
+
+    def test_catalog_report_rejects_untrusted_fields(self):
+        detail = {"path": "apps/mobile/src/i18n/translations/zh.json",
+                  "reason": "duplicate-key", "sha256": "a" * 64}
+        marker = self.work / "format-failure.json"
+        for field, value in (("path", "../private.json"), ("path", "apps/web/src/i18n/translations/../../secret.json"),
+                             ("path", "##vso[unsafe]"), ("reason", "private translation"),
+                             ("sha256", "not a digest")):
+            with self.subTest(field=field, value=value):
+                marker.write_text(json.dumps({"stage": "read-catalogs", "cause": "invalid-data",
+                                              "catalog": {**detail, field: value}}))
+                self.assertNotIn("catalog", self.extract()["formattingFailure"])
+        marker.write_text(json.dumps({"stage": "read-catalogs", "cause": "invalid-data",
+                                      "catalog": {**detail, "line": -1, "column": True,
+                                                  "raw": "private ##vso[unsafe]"}}))
+        self.assertEqual(self.extract()["formattingFailure"]["catalog"], detail)
 
     def test_untrusted_formatter_diagnostic_is_bounded_and_allowlisted(self):
         marker = self.work / "format-failure.json"

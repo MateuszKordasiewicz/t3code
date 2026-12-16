@@ -1,4 +1,5 @@
 """Exercise the guest's repaired-file formatting boundary with disposable Git repos."""
+import hashlib
 import json
 import os
 import subprocess
@@ -100,6 +101,25 @@ if name == 'node':
         self.assertEqual(calls[2][3:], [LOCALE + "pl.json"])
         self.assertFalse((self.work / "format-failure.json").exists())
 
+    def test_rejected_catalog_records_bounded_reason_and_exact_byte_digest(self):
+        cases = [(b'{"secret": }', "json-syntax", {"line": 1, "column": 12}),
+                 (b'{"secret":1,"secret":2}', "duplicate-key", {}),
+                 (b'["private"]', "non-object", {}),
+                 (b'{"secret":"\xff"}', "invalid-encoding", {})]
+        for raw, reason, location in cases:
+            with self.subTest(reason=reason):
+                (self.repo / LOCALE / "pl.json").write_bytes(raw)
+                self.git("add", ".")
+                staged = self.git("write-tree")
+                result = self.run_format()
+                self.assertNotEqual(result.returncode, 0)
+                failure = json.loads((self.work / "format-failure.json").read_text())
+                self.assertEqual(failure, {"stage": "read-catalogs", "cause": "invalid-data",
+                    "catalog": {"path": LOCALE + "pl.json", "reason": reason,
+                                "sha256": hashlib.sha256(raw).hexdigest(), **location}})
+                self.assertNotIn("secret", json.dumps(failure))
+                self.assertEqual(self.git("write-tree"), staged)
+
     def test_failed_install_retains_stage_and_exit_without_raw_output(self):
         self.repair()
         staged = self.git("write-tree")
@@ -173,7 +193,9 @@ if name == 'node':
         self.assertIn("duplicate keys", result.stderr)
         self.assertFalse(self.calls.exists())
         self.assertEqual(json.loads((self.work / "format-failure.json").read_text()),
-                         {"stage": "read-catalogs", "cause": "invalid-data"})
+                         {"stage": "read-catalogs", "cause": "invalid-data",
+                          "catalog": {"path": LOCALE + "pl.json", "reason": "duplicate-key",
+                                      "sha256": hashlib.sha256((self.repo / LOCALE / "pl.json").read_bytes()).hexdigest()}})
 
 
 if __name__ == "__main__":
