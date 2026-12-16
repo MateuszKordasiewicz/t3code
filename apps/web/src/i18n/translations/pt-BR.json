@@ -8294,6 +8294,8 @@
     ". Revise o canal de atualização em Configurações para concluir a troca."
   ],
   "da7dbb06eb0521bc": "Atualizado",
+  "1d45e88138b4a837": "Atualização pronta para baixar",
+  "f44a122983fb1952": "Atualização pronta para instalar",
   "3ac5c5f3a546423a": [
     "Instalar a atualização ",
     ["version"],
@@ -18709,6 +18711,7 @@
   "d5110e041bd41b25": "Opções de adiamento",
   "ce4c1599719b5fd0": "Quebra de linha",
   "50ae4184e50fc9f0": "Contexto do editor de mensagens",
+  "5b0e2687bc15a535": "Linhas de thread da barra lateral",
   "7ab7e47220db2448": "Estado padrão dos arquivos no diff",
   "705185649eb930eb": "Alterações de espaço em branco no diff",
   "462923364881e9ec": "Abrir os painéis de pull requests e alterações proativamente",
@@ -20682,7 +20685,6 @@
   "a85e5014889a9732": "largo largura total coluna layout mensagens editor de mensagens monitor",
   "43641551d79f7e37": "largo largura total em linha página renderizar gráfico painel artefato centralizado",
   "817c75fd131771b6": "personalizar mostrar ocultar painel cartão ambiente editor scripts branch pull request git alterações servidores automações linhagem uso limites 5 horas semanal cota tokens janela de contexto",
-  "5b0e2687bc15a535": "Linhas de thread da barra lateral",
   "b5c67211f1634ede": "personalizar layout barra lateral thread linha cartão branch worktree ambiente máquina projeto pull request issues terminais agentes ocultar mover",
   "a9c3ac6e1ee4a822": "esforço de raciocínio pensamento barras gráfico palavra rótulo nível editor de mensagens",
   "d588ba32a73e7116": "latex tex katex equações fórmulas markdown",
@@ -21168,7 +21170,6 @@
       }
     ]
   ],
-  "05c953d942199bee": "Atualização pronta para baixar",
   "bf9b64067962d8fa": "O que mudou",
   "bfb881c6040ecffa": [
     "Alterações em ",
@@ -21247,6 +21248,18 @@
     ]
   ],
   "14eb31f3eb6dda11": "Atualizar",
+  "c8bac68c57d8335f": [
+    "Servidores para",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
   "3d9a2f6b9c114039": "Provedores",
   "f4baf8deafbb227d": "Ignorado",
   "f938bb483eb3d189": "reinicia por último",
@@ -21882,6 +21895,7 @@
   "4d5b104acfa26dae": "Abrir como thread completa",
   "e9fa2a9e07bc739a": "Abrir na própria página",
   "8d190462c2dd9550": "Fechar o painel",
+  "cfb5a6c51e948b3f": "Este link não diz de qual execução isto vem.",
   "c39d3d15fe08b066": "Esta execução não o lista mais.",
   "115c69de3202f664": "Abrir",
   "a7cada74ffde72c4": [
