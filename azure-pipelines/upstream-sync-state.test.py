@@ -110,6 +110,33 @@ class StateTest(unittest.TestCase):
         self.assertEqual(record["state"], "no-candidate")
         self.assertIn("No repair or reply is needed", record["action"])
 
+    def test_scan_fetches_target_once_and_keeps_head_across_receipt_fetches(self):
+        self.assertNotEqual(self.state("finalize", UPSTREAM_COMMIT=self.base).returncode, 0)
+        self.git("fetch", "-q", "origin", PREFIX + "runs/42")
+        incident = self.module.key(json.loads(self.git("show", "FETCH_HEAD:record.json"))["pins"])
+        self.success(self.state("ack", incident, "failed", "visible-failure"))
+        self.assertNotEqual(self.state("finalize", BUILD_BUILDID="43").returncode, 0)
+        second = next(notice for notice in json.loads(self.success(self.state("inbox")))
+                      if notice["record"]["run"] == "43")
+        self.success(self.state("ack", second["incident"], "failed", "second-failure"))
+        self.git("push", "-q", "origin", f"{self.upstream}:main")
+        original = Path.cwd()
+        try:
+            os.chdir(self.repo)
+            with patch.object(self.module, "git", wraps=self.module.git) as calls:
+                notices = self.module.notices("refs/heads/main", include_receipted=True)
+            states = {notice["record"]["run"]: notice["state"] for notice in notices}
+            self.assertEqual(states, {"42": "recovered", "43": "recovered"})
+            target_fetches = [call for call in calls.call_args_list
+                              if call.args[0] == "fetch" and call.args[-1] == "refs/heads/main"]
+            self.assertEqual(len(target_fetches), 1)
+            self.git("push", "-q", "--force", "origin", f"{self.base}:main")
+            refreshed = self.module.notices("refs/heads/main", include_receipted=True)
+            self.assertEqual({notice["record"]["run"]: notice["state"] for notice in refreshed},
+                             {"42": "recovered", "43": "failed"})
+        finally:
+            os.chdir(original)
+
     def test_deleted_trial_does_not_block_other_failure_notices(self):
         target = "refs/heads/sync/azure-upstream-trial/deleted"
         self.git("push", "-q", "origin", f"{self.base}:{target}")

@@ -222,14 +222,22 @@ def notices(target=None, include_receipted=False):
         if incident not in latest or int(record["run"]) > int(latest[incident]["run"]):
             latest[incident] = record
     notices = []
+    targets = {}
     for incident, record in latest.items():
         state = record["state"]
         pins = record["pins"]
-        if pins and git("ls-remote", "origin", pins["target"]).stdout.strip():
-            history = ["--unshallow"] if git("rev-parse", "--is-shallow-repository").stdout.strip() == "true" else []
-            # Ancestry needs every commit, but no file trees or blobs from this large repository.
-            fetched = git("fetch", "--no-tags", "--filter=tree:0", *history, "origin", pins["target"], check=False)
-            if fetched.returncode == 0 and git("merge-base", "--is-ancestor", pins["upstream"], "FETCH_HEAD", check=False).returncode == 0:
+        if pins:
+            target = pins["target"]
+            if target not in targets:
+                targets[target] = None
+                if git("ls-remote", "origin", target).stdout.strip():
+                    history = ["--unshallow"] if git("rev-parse", "--is-shallow-repository").stdout.strip() == "true" else []
+                    # Ancestry needs every commit, but no file trees or blobs from this large repository.
+                    fetched = git("fetch", "--no-tags", "--filter=tree:0", *history, "origin", target, check=False)
+                    if fetched.returncode == 0:
+                        # Receipt reads replace FETCH_HEAD; keep this scan's target commit.
+                        targets[target] = checked(git("rev-parse", "FETCH_HEAD").stdout.strip(), SHA)
+            if targets[target] and git("merge-base", "--is-ancestor", pins["upstream"], targets[target], check=False).returncode == 0:
                 state = "recovered"
         _, receipt = read(PREFIX + "receipts/" + incident)
         if receipt and receipt["state"] == state and not include_receipted:
