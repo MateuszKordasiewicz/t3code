@@ -249,15 +249,26 @@ const removeNestedBinDirectories = Effect.fn("build-cli-archive.removeNestedBinD
   },
 );
 
-const stageWebClient = Effect.fn("stageWebClient")(function* (source: string, target: string) {
+export const stageWebClient = Effect.fn("stageWebClient")(function* (
+  source: string,
+  target: string,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  yield* fs.copy(source, target);
-  const maps = (yield* fs.readDirectory(target, { recursive: true })).filter((entry) =>
-    entry.endsWith(".map"),
-  );
-  for (const entry of maps) {
-    yield* fs.remove(path.join(target, entry), { force: true });
+  const directories = [{ source, target }];
+  while (directories.length > 0) {
+    const directory = directories.pop()!;
+    yield* fs.makeDirectory(directory.target, { recursive: true });
+    for (const entry of yield* fs.readDirectoryEntries(directory.source)) {
+      if (entry.name.endsWith(".map")) continue;
+      const from = path.join(directory.source, entry.name);
+      const to = path.join(directory.target, entry.name);
+      if (entry.type === "Directory") {
+        directories.push({ source: from, target: to });
+      } else {
+        yield* fs.copy(from, to);
+      }
+    }
   }
 });
 
