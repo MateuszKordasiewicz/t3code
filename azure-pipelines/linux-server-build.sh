@@ -33,11 +33,15 @@ install_dependencies() {
   fi
 }
 
-check_candidate_changes() {
+check_candidate_changes() (
   test -n "$T3_SOURCE_BASE"
+  local browsers
+  browsers=$(mktemp -d "${T3_BUILD_TEMP_DIR:-${AGENT_TEMPDIRECTORY:-${TMPDIR:-/tmp}}}/t3-validation-browsers.XXXXXXXXXX")
+  trap 'rm -rf -- "$browsers"' EXIT
+  export PLAYWRIGHT_BROWSERS_PATH="$browsers"
   run_logged node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium
   run_logged vp run check:changed "$T3_SOURCE_BASE" --timeout 2400
-}
+)
 
 check_translations() {
   run_logged vp run i18n:check
