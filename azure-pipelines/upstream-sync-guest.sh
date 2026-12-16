@@ -6,6 +6,7 @@ emit_report() {
   [[ -f "$directory/work/turn.json" ]] || return 0
   # Only public question fields are copied, never provider logs, answers or credentials.
   if ! runuser -u t3 -- timeout 5 python3 - "$directory/work" > "$directory/worker-report.json" <<'PYREPORT'
+import re
 import json
 import sqlite3
 import sys
@@ -27,6 +28,20 @@ try:
         report["formattingFailure"] = {key: failure[key] for key in ("stage", "cause")}
         if type(failure.get("exitCode")) is int and -255 <= failure["exitCode"] <= 255:
             report["formattingFailure"]["exitCode"] = failure["exitCode"]
+        catalog = failure.get("catalog")
+        if (isinstance(catalog, dict) and failure["cause"] == "invalid-data"
+                and failure["stage"] in ("read-catalogs", "verify-content")
+                and isinstance(catalog.get("path"), str) and len(catalog["path"]) <= 200
+                and re.fullmatch(r"apps/(web|mobile|desktop)/src/i18n/translations/(?!en\.json)[a-zA-Z-]+\.json", catalog["path"])
+                and catalog.get("reason") in ("json-syntax", "duplicate-key", "non-object", "invalid-encoding")
+                and isinstance(catalog.get("sha256"), str)
+                and re.fullmatch(r"[0-9a-f]{64}", catalog["sha256"])):
+            detail = {key: catalog[key] for key in ("path", "reason", "sha256")}
+            if (catalog["reason"] == "json-syntax" and
+                    all(type(catalog.get(key)) is int and 1 <= catalog[key] <= 2097153
+                        for key in ("line", "column"))):
+                detail.update({key: catalog[key] for key in ("line", "column")})
+            report["formattingFailure"]["catalog"] = detail
 except (OSError, ValueError, AttributeError, TypeError):
     pass
 try:
@@ -317,6 +332,7 @@ else
   ((seconds > 0)) || exit 124
   if ! HOME="$work/vite-home" timeout --kill-after=5 "$seconds" python3 - "$baseline" "$work/formatter" \
     > "$work/format.log" 2>&1 <<'PYFORMAT'
+import hashlib
 import json
 import re
 import subprocess
@@ -325,6 +341,12 @@ from pathlib import Path
 
 diagnostic = Path(sys.argv[2]).parent / "format-failure.json"
 stage = "select-paths"
+
+class CatalogError(ValueError):
+    def __init__(self, path, raw, reason, **location):
+        super().__init__("Locale catalog contains duplicate keys" if reason == "duplicate-key" else "Locale catalog rejected")
+        self.detail = {"path": path, "reason": reason,
+                       "sha256": hashlib.sha256(raw).hexdigest(), **location}
 
 def phase(name):
     global stage
@@ -338,6 +360,8 @@ def failed(kind, error, traceback):
              "invalid-data" if isinstance(error, (ValueError, KeyError, TypeError)) else
              "unexpected-error")
     record = {"stage": stage, "cause": cause}
+    if isinstance(error, CatalogError):
+        record["catalog"] = error.detail
     if isinstance(error, subprocess.CalledProcessError):
         record["exitCode"] = error.returncode
     diagnostic.write_text(json.dumps(record))
@@ -360,19 +384,24 @@ if not paths:
 
 for path in paths:
     file = Path(path)
-    if file.is_symlink() or not file.is_file() or file.stat().st_size > 2 * 1024 * 1024:
+    if len(path) > 200 or file.is_symlink() or not file.is_file() or file.stat().st_size > 2 * 1024 * 1024:
         raise ValueError("Formatting requires a bounded regular file")
 
 def catalog(path):
-    file = Path(path)
+    raw = Path(path).read_bytes()
     def unique(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
-            raise ValueError("Locale catalog contains duplicate keys")
+            raise CatalogError(path, raw, "duplicate-key")
         return result
-    value = json.loads(file.read_text(), object_pairs_hook=unique)
+    try:
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    except UnicodeDecodeError:
+        raise CatalogError(path, raw, "invalid-encoding") from None
+    except json.JSONDecodeError as error:
+        raise CatalogError(path, raw, "json-syntax", line=error.lineno, column=error.colno) from None
     if not isinstance(value, dict):
-        raise ValueError("Locale catalog must be an object")
+        raise CatalogError(path, raw, "non-object")
     return json.dumps(value, sort_keys=True, ensure_ascii=True)
 
 phase("read-catalogs")
