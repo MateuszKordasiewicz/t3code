@@ -2366,6 +2366,14 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         .pipe(Effect.flip);
       expect(refreshError._tag).toBe("SourceControlProviderError");
       expect(listed(providerCalls)).toHaveLength(1);
+      const retryError = yield* manager
+        .branchPullRequest(
+          { cwd: repoDir, branch: "feature/lookup-failure" },
+          { refresh: true, retryFailure: true },
+        )
+        .pipe(Effect.flip);
+      expect(retryError._tag).toBe("SourceControlProviderError");
+      expect(listed(providerCalls)).toHaveLength(2);
     }),
   );
 
@@ -4760,6 +4768,48 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         );
       expect(yield* remoteTip("main")).toBe(mainTip);
       expect(yield* remoteTip("feature/moved")).toBe(initial);
+    }),
+  );
+
+  it.effect("opens no request for another branch when the checkout moves during the push", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["switch", "-c", "feature/other"]);
+      yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "Other work"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/other"]);
+      yield* runGit(repoDir, ["switch", "-c", "feature/started", "main"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/started"]);
+      yield* runGit(repoDir, ["commit", "--allow-empty", "-m", "Started work"]);
+      const startedTip = (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+      const gate = {
+        // The push's own status read, after it learned which branch is checked out.
+        matches: (args: ReadonlyArray<string>) =>
+          args.slice(0, 3).join(" ") === "rev-list --left-right --count",
+        reached: yield* Deferred.make<void>(),
+        release: yield* Deferred.make<void>(),
+      };
+      const { manager, providerCalls } = yield* makeManager({ gitSpawnGate: gate });
+
+      const action = yield* Effect.forkChild(
+        runStackedAction(manager, { cwd: repoDir, action: "create_pr" }).pipe(Effect.flip),
+      );
+      yield* Deferred.await(gate.reached);
+      yield* runGit(repoDir, ["switch", "feature/other"]);
+      yield* Deferred.succeed(gate.release, undefined);
+      const error = yield* Fiber.join(action);
+
+      expect(error.message).toContain(`feature/started is no longer checked out at ${repoDir}.`);
+      expect(
+        (yield* runGit(remoteDir, ["--git-dir=.", "rev-parse", "feature/started"])).stdout.trim(),
+      ).toBe(startedTip);
+      expect(providerCalls.map((call) => call.operation)).not.toContain("createChangeRequest");
+      expect(providerCalls).not.toContainEqual(
+        expect.objectContaining({ headSelector: "feature/other" }),
+      );
     }),
   );
 
@@ -7853,6 +7903,83 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
   );
 
   it.effect.each([
+    { headRef: "kept", sourceBranch: "advanced", opens: true },
+    { headRef: "expired", sourceBranch: "at the head", opens: true },
+    { headRef: "expired", sourceBranch: "advanced", opens: true },
+    { headRef: "expired", sourceBranch: "rewritten", opens: false },
+  ] as const)(
+    "starts a closed fork PR worktree at the recorded head (head ref $headRef, source branch $sourceBranch)",
+    ({ headRef, sourceBranch, opens }) =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const originDir = yield* createBareRemote();
+        const forkDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", originDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        // The author's clone, so this repository holds none of the pull request's commits.
+        const authorDir = yield* makeTempDir("t3code-git-author-");
+        yield* initRepo(authorDir);
+        yield* runGit(authorDir, ["checkout", "-b", "feature/pr-closed"]);
+        NodeFS.writeFileSync(NodePath.join(authorDir, "closed.txt"), "closed\n");
+        yield* runGit(authorDir, ["add", "closed.txt"]);
+        yield* runGit(authorDir, ["commit", "-m", "Head at closure"]);
+        const headSha = (yield* runGit(authorDir, ["rev-parse", "HEAD"])).stdout.trim();
+        if (headRef === "kept") {
+          yield* runGit(authorDir, ["push", originDir, "HEAD:refs/pull/82/head"]);
+        }
+        if (sourceBranch !== "at the head") {
+          NodeFS.writeFileSync(NodePath.join(authorDir, "closed.txt"), "later\n");
+          yield* runGit(authorDir, [
+            "commit",
+            "-a",
+            ...(sourceBranch === "rewritten" ? ["--amend"] : []),
+            "-m",
+            "Pushed after closure",
+          ]);
+        }
+        yield* runGit(authorDir, ["push", forkDir, "feature/pr-closed"]);
+
+        const { manager } = yield* makeManager({
+          providerScenario: {
+            pullRequest: {
+              number: 82,
+              title: "Closed fork PR",
+              url: "https://github.com/pingdotgg/codething-mvp/pull/82",
+              baseRefName: "main",
+              headRefName: "feature/pr-closed",
+              state: "closed",
+              headSha,
+              isCrossRepository: true,
+              headRepositoryNameWithOwner: "octocat/codething-mvp",
+              headRepositoryOwnerLogin: "octocat",
+            },
+            repositoryCloneUrls: {
+              "octocat/codething-mvp": { url: forkDir, sshUrl: forkDir },
+            },
+          },
+        });
+
+        const preparing = preparePullRequestThread(manager, {
+          cwd: repoDir,
+          reference: "82",
+          mode: "worktree",
+        });
+
+        if (!opens) {
+          yield* Effect.flip(preparing);
+          expect((yield* runGit(repoDir, ["branch", "--list", "t3code/*"])).stdout).toBe("");
+          return;
+        }
+        const prepared = yield* preparing;
+        expect(prepared.isOnPullRequestHead).toBe(true);
+        expect(
+          (yield* runGit(prepared.worktreePath as string, ["rev-parse", "HEAD"])).stdout.trim(),
+        ).toBe(headSha);
+      }),
+  );
+
+  it.effect.each([
     { localBranch: "ahead", expectedHead: "local", isOnPullRequestHead: false },
     { localBranch: "behind", expectedHead: "pull request", isOnPullRequestHead: true },
     { localBranch: "rewritten", expectedHead: "pull request", isOnPullRequestHead: true },
@@ -8050,59 +8177,73 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       ),
   );
 
-  it.effect("refreshes a reused PR worktree onto the updated pull request head", () =>
-    Effect.gen(function* () {
-      const repoDir = yield* makeTempDir("t3code-git-manager-");
-      yield* initRepo(repoDir);
-      const remoteDir = yield* createBareRemote();
-      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
-      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
-      yield* runGit(repoDir, ["checkout", "-b", "feature/pr-reused-stale"]);
-      NodeFS.writeFileSync(NodePath.join(repoDir, "stale.txt"), "stale\n");
-      yield* runGit(repoDir, ["add", "stale.txt"]);
-      yield* runGit(repoDir, ["commit", "-m", "Reused stale PR branch"]);
-      yield* runGit(repoDir, ["push", "-u", "origin", "feature/pr-reused-stale"]);
-      yield* runGit(repoDir, ["checkout", "main"]);
-      const worktreePath = NodePath.join(
-        repoDir,
-        "..",
-        `pr-reused-stale-${NodePath.basename(repoDir)}`,
-      );
-      yield* runGit(repoDir, ["worktree", "add", worktreePath, "feature/pr-reused-stale"]);
+  it.effect.each([
+    { state: "open", recordedHead: "none", expectedHead: "updated", onTarget: true },
+    { state: "open", recordedHead: "stale", expectedHead: "updated", onTarget: true },
+    { state: "merged", recordedHead: "stale", expectedHead: "stale", onTarget: true },
+    { state: "merged", recordedHead: "missing", expectedHead: "stale", onTarget: false },
+    { state: "merged", recordedHead: "none", expectedHead: "stale", onTarget: false },
+  ] as const)(
+    "moves a reused $state PR worktree without a head ref to the $expectedHead head (recorded head: $recordedHead)",
+    ({ state, recordedHead, expectedHead, onTarget }) =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+        yield* runGit(repoDir, ["checkout", "-b", "feature/pr-reused-stale"]);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "stale.txt"), "stale\n");
+        yield* runGit(repoDir, ["add", "stale.txt"]);
+        yield* runGit(repoDir, ["commit", "-m", "Reused stale PR branch"]);
+        yield* runGit(repoDir, ["push", "-u", "origin", "feature/pr-reused-stale"]);
+        yield* runGit(repoDir, ["checkout", "main"]);
+        const worktreePath = NodePath.join(
+          repoDir,
+          "..",
+          `pr-reused-stale-${NodePath.basename(repoDir)}`,
+        );
+        yield* runGit(repoDir, ["worktree", "add", worktreePath, "feature/pr-reused-stale"]);
+        const staleHead = (yield* runGit(worktreePath, ["rev-parse", "HEAD"])).stdout.trim();
 
-      yield* runGit(repoDir, ["checkout", "-b", "author-push", "origin/feature/pr-reused-stale"]);
-      NodeFS.writeFileSync(NodePath.join(repoDir, "authored.txt"), "authored\n");
-      yield* runGit(repoDir, ["add", "authored.txt"]);
-      yield* runGit(repoDir, ["commit", "-m", "New PR head commit"]);
-      yield* runGit(repoDir, ["push", "origin", "author-push:feature/pr-reused-stale"]);
-      const updatedHead = (yield* runGit(repoDir, ["rev-parse", "author-push"])).stdout.trim();
-      yield* runGit(repoDir, ["checkout", "main"]);
+        yield* runGit(repoDir, ["checkout", "-b", "author-push", "origin/feature/pr-reused-stale"]);
+        NodeFS.writeFileSync(NodePath.join(repoDir, "authored.txt"), "authored\n");
+        yield* runGit(repoDir, ["add", "authored.txt"]);
+        yield* runGit(repoDir, ["commit", "-m", "New PR head commit"]);
+        yield* runGit(repoDir, ["push", "origin", "author-push:feature/pr-reused-stale"]);
+        const updatedHead = (yield* runGit(repoDir, ["rev-parse", "author-push"])).stdout.trim();
+        yield* runGit(repoDir, ["checkout", "main"]);
+        const heads = { stale: staleHead, updated: updatedHead, missing: "f".repeat(40) };
 
-      const { manager } = yield* makeManager({
-        providerScenario: {
-          pullRequest: {
-            number: 84,
-            title: "Reused stale PR",
-            url: "https://github.com/pingdotgg/codething-mvp/pull/84",
-            baseRefName: "main",
-            headRefName: "feature/pr-reused-stale",
-            state: "open",
+        const { manager } = yield* makeManager({
+          providerScenario: {
+            pullRequest: {
+              number: 84,
+              title: "Reused stale PR",
+              url: "https://github.com/pingdotgg/codething-mvp/pull/84",
+              baseRefName: "main",
+              headRefName: "feature/pr-reused-stale",
+              state,
+              ...(recordedHead === "none" ? {} : { headSha: heads[recordedHead] }),
+            },
           },
-        },
-      });
+        });
 
-      const result = yield* preparePullRequestThread(manager, {
-        cwd: repoDir,
-        reference: "84",
-        mode: "worktree",
-      });
+        const result = yield* preparePullRequestThread(manager, {
+          cwd: repoDir,
+          reference: "84",
+          mode: "worktree",
+        });
 
-      expect(result.worktreePath && NodeFS.realpathSync.native(result.worktreePath)).toBe(
-        NodeFS.realpathSync.native(worktreePath),
-      );
-      expect(result.branch).toBe("feature/pr-reused-stale");
-      expect((yield* runGit(worktreePath, ["rev-parse", "HEAD"])).stdout.trim()).toBe(updatedHead);
-    }),
+        expect(result.worktreePath && NodeFS.realpathSync.native(result.worktreePath)).toBe(
+          NodeFS.realpathSync.native(worktreePath),
+        );
+        expect(result.branch).toBe("feature/pr-reused-stale");
+        expect(result.isOnPullRequestHead).toBe(onTarget);
+        expect((yield* runGit(worktreePath, ["rev-parse", "HEAD"])).stdout.trim()).toBe(
+          heads[expectedHead],
+        );
+      }),
   );
 
   it.effect("resets a clean reused PR worktree onto a force-pushed pull request head", () =>
