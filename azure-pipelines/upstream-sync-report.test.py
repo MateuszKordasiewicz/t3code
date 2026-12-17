@@ -101,7 +101,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(self.extract()["formattingFailure"]["stage"], "format-files")
 
     def test_catalog_diagnostic_survives_teardown_and_oversized_question(self):
-        detail = {"path": "apps/mobile/src/i18n/translations/zh.json",
+        detail = {"path": "apps/web/src/i18n/translations/en.json",
                   "reason": "json-syntax", "sha256": "a" * 64, "line": 12, "column": 3}
         failure = {"stage": "read-catalogs", "cause": "invalid-data", "catalog": detail}
         (self.work / "format-failure.json").write_text(json.dumps(failure))

@@ -32,7 +32,7 @@ try:
         if (isinstance(catalog, dict) and failure["cause"] == "invalid-data"
                 and failure["stage"] in ("read-catalogs", "verify-content")
                 and isinstance(catalog.get("path"), str) and len(catalog["path"]) <= 200
-                and re.fullmatch(r"apps/(web|mobile|desktop)/src/i18n/translations/(?!en\.json)[a-zA-Z-]+\.json", catalog["path"])
+                and re.fullmatch(r"apps/(web|mobile|desktop)/src/i18n/translations/[a-zA-Z-]+\.json", catalog["path"])
                 and catalog.get("reason") in ("json-syntax", "duplicate-key", "non-object", "invalid-encoding")
                 and isinstance(catalog.get("sha256"), str)
                 and re.fullmatch(r"[0-9a-f]{64}", catalog["sha256"])):
@@ -375,7 +375,7 @@ def git(*args):
 
 changed = git("diff", "--cached", "--name-only", "--diff-filter=AM", "-z", sys.argv[1]).split("\0")
 catalogs = [path for path in changed
-            if re.fullmatch(r"apps/(web|mobile|desktop)/src/i18n/translations/(?!en\.json)[a-zA-Z-]+\.json", path)]
+            if re.fullmatch(r"apps/(web|mobile|desktop)/src/i18n/translations/[a-zA-Z-]+\.json", path)]
 sources = [path for path in changed if re.fullmatch(r"apps/(web|mobile|desktop)/src/.+\.tsx", path)]
 paths = catalogs + sources
 if not paths:
@@ -402,7 +402,7 @@ def catalog(path):
         raise CatalogError(path, raw, "json-syntax", line=error.lineno, column=error.colno) from None
     if not isinstance(value, dict):
         raise CatalogError(path, raw, "non-object")
-    return json.dumps(value, sort_keys=True, ensure_ascii=True)
+    return json.dumps(value, ensure_ascii=True)
 
 phase("read-catalogs")
 before = {path: catalog(path) for path in catalogs}
