@@ -507,16 +507,44 @@ describe("WorkflowInbox run detail", () => {
         { ...run("a", "#101 Crash on start"), subject: issueSubject },
         { ...run("b", "PR #7 Fix the crash"), subject: pullRequestSubject },
       ],
-      questions: [question("a", 1), question("b", 2)],
+      questions: [
+        question("a", 1),
+        question("b", 2),
+        {
+          ...question("a", 3),
+          name: "package",
+          request: { title: "a: ship the build?", choices: ["Ship", "Hold"] },
+        },
+      ],
     };
     state.references = { a: [touched(issueSubject)], b: [touched(pullRequestSubject)] };
     state.commands = [];
     state.fail = null;
     await using screen = await render(<QueueWithPane />);
     await expect.element(screen.getByText("a: bug or intended?")).toBeVisible();
+    const detail = screen.getByRole("region", { name: "The picked question" });
+    const questions = screen.getByRole("listbox", { name: "Questions" });
+
+    // A later question of the same run stays the decision, even if a filter hid it meanwhile.
+    await questions.getByRole("option").nth(2).click();
+    await expect.element(detail.getByText("a: ship the build?")).toBeVisible();
+    await screen.getByRole("button", { name: /Open run/ }).click();
+    const filter = screen.getByRole("searchbox", { name: "Filter questions" });
+    await filter.fill("bug");
+    await filter.fill("");
+    await screen.getByRole("button", { name: /Back to decision/ }).click();
+    await expect
+      .element(screen.getByRole("button", { name: /Back to decision/ }))
+      .not.toBeInTheDocument();
+    expect(detail.getByRole("heading", { level: 3 }).element().textContent).toBe(
+      "a: ship the build?",
+    );
+    await expect.element(detail.getByRole("button", { name: /Ship/ })).toBeVisible();
+
+    await questions.getByRole("option").nth(0).click();
+    await expect.element(detail.getByText("a: bug or intended?")).toBeVisible();
     await screen.getByRole("textbox", { name: /Reason for/ }).fill("draft kept");
     await userEvent.keyboard("{Escape}");
-    const detail = screen.getByRole("region", { name: "The picked question" });
     const before = detail.element().getBoundingClientRect();
 
     // O shows the run where the question was, with the decision still below it.
@@ -556,6 +584,33 @@ describe("WorkflowInbox run detail", () => {
 });
 
 describe("WorkflowInbox selection", () => {
+  it("points keyboard focus at the selected question when names differ by punctuation", async () => {
+    setup();
+    await using _ = await desktop();
+    state.snapshot = {
+      workflows: [],
+      runs: [run("run-1", "Checks")],
+      questions: [
+        { ...question("run-1", 1), name: "check.a" },
+        { ...question("run-1", 2), name: "check/a" },
+      ],
+    };
+    await using screen = await render(<QueueWithPane />);
+    const listbox = screen.getByRole("listbox", { name: "Questions" }).element();
+    const options = Array.from(listbox.querySelectorAll('[role="option"]'));
+    expect(options).toHaveLength(2);
+
+    listbox.focus();
+    await userEvent.keyboard("{ArrowDown}");
+
+    expect(options[1]).toHaveAttribute("aria-selected", "true");
+    const activeOption = document.getElementById(
+      listbox.getAttribute("aria-activedescendant") ?? "",
+    );
+    expect(options.findIndex((option) => option === activeOption)).toBe(1);
+    expect(options[0]?.id).not.toBe(options[1]?.id);
+  });
+
   it("stays on the run it shows when an answer reorders the list or the scope changes", async () => {
     setup();
     await using _ = await desktop();
