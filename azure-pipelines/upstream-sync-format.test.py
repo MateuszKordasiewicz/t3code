@@ -62,6 +62,8 @@ if name == 'node':
         value = json.loads(Path(path).read_text())
         if os.environ.get('ALTER_CONTENT'):
             value['existing'] = 'Changed'
+        if os.environ.get('ALTER_ORDER'):
+            value['added'][0] = dict(reversed(list(value['added'][0].items())))
         Path(path).write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\\n')
 """)
             program.chmod(0o755)
@@ -71,7 +73,7 @@ if name == 'node':
         return subprocess.check_output(["git", *args], cwd=self.repo, text=True, stderr=subprocess.PIPE)
 
     def repair(self, value=None):
-        value = value or {"existing": "Keep {value}", "added": [{"c": [" ", "żółć"]}]}
+        value = value or {"existing": "Keep {value}", "added": [{"c": [" ", "żółć"], "other": "Keep order"}]}
         raw = json.dumps(value, ensure_ascii=False)
         for name in ("pl.json", "en.json"):
             (self.repo / LOCALE / name).write_text(raw)
@@ -87,18 +89,21 @@ if name == 'node':
     def test_only_repaired_locales_are_formatted_and_staged_with_exact_pins(self):
         value, raw = self.repair()
         untouched = (self.repo / LOCALE / "fr.json").read_bytes()
+        (self.repo / LOCALE / "fr.json").write_bytes(untouched + b" ")
         result = self.run_format()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(self.git("show", ":" + LOCALE + "pl.json")), value)
         self.assertNotEqual(self.git("show", ":" + LOCALE + "pl.json"), raw)
-        self.assertEqual(self.git("show", ":" + LOCALE + "en.json"), raw)
-        self.assertEqual((self.repo / LOCALE / "fr.json").read_bytes(), untouched)
-        self.assertEqual(self.git("diff", "--name-only"), "")
+        self.assertNotEqual(self.git("show", ":" + LOCALE + "en.json"), raw)
+        self.assertEqual(json.loads(self.git("show", ":" + LOCALE + "en.json")), value)
+        self.assertEqual((self.repo / LOCALE / "fr.json").read_bytes(), untouched + b" ")
+        self.assertEqual(self.git("show", ":" + LOCALE + "fr.json").encode(), untouched)
+        self.assertEqual(self.git("diff", "--name-only").strip(), LOCALE + "fr.json")
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
         self.assertEqual(calls[0], ["vp", "env", "use", "26.13.1"])
         self.assertEqual(calls[1][-1], "vite-plus@1.8.0")
         self.assertIn("--ignore-scripts", calls[1])
-        self.assertEqual(calls[2][3:], [LOCALE + "pl.json"])
+        self.assertEqual(calls[2][3:], [LOCALE + "en.json", LOCALE + "pl.json"])
         self.assertFalse((self.work / "format-failure.json").exists())
 
     def test_rejected_catalog_records_bounded_reason_and_exact_byte_digest(self):
@@ -163,15 +168,15 @@ if name == 'node':
     def test_content_change_or_formatter_failure_cannot_enter_candidate_index(self):
         self.repair()
         staged = self.git("write-tree")
-        for env in ({"ALTER_CONTENT": "1"}, {"FORMAT_FAIL": "1"}):
+        for env in ({"ALTER_CONTENT": "1"}, {"ALTER_ORDER": "1"}, {"FORMAT_FAIL": "1"}):
             with self.subTest(env=env):
                 self.git("checkout", "--", ".")
                 result = self.run_format(**env)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.git("write-tree"), staged)
                 failure = json.loads((self.work / "format-failure.json").read_text())
-                self.assertEqual(failure["stage"], "verify-content" if "ALTER_CONTENT" in env else "format-files")
-                self.assertEqual(failure["cause"], "invalid-data" if "ALTER_CONTENT" in env else "command-failed")
+                self.assertEqual(failure["stage"], "verify-content" if "FORMAT_FAIL" not in env else "format-files")
+                self.assertEqual(failure["cause"], "invalid-data" if "FORMAT_FAIL" not in env else "command-failed")
 
     def test_missing_repaired_locales_need_no_formatter_and_wrong_version_stops(self):
         result = self.run_format()
