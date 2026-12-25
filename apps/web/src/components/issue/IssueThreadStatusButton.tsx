@@ -8,8 +8,9 @@ import {
   type IssueThreadStatus,
 } from "@t3tools/client-runtime/issue-threads";
 import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
-import type { EnvironmentId, IssueDetail, IssueRef, ThreadId } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { IssueDetail, IssueRef } from "@t3tools/contracts/issue";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ActivityIcon,
@@ -19,11 +20,10 @@ import {
   PlayIcon,
   SquarePenIcon,
 } from "lucide-react";
-import { msg, useGT } from "gt-react";
+import { msg, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
-import { m } from "~/i18n/messages";
 import {
   useAnyEnvironmentHiding,
   useEnvironmentThreadRefs,
@@ -79,6 +79,7 @@ export function IssueThreadStatusButton({
   issue: IssueDetail;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const newThread = useNewThreadHandler();

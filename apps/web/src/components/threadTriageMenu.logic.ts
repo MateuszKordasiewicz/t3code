@@ -1,4 +1,5 @@
-import type { ContextMenuItem, ThreadTriageLabel } from "@t3tools/contracts";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import type { ThreadTriageLabel } from "@t3tools/contracts/threadTriage";
 import { msg } from "gt-react";
 
 import type { MessageResolver } from "../i18n/messages";

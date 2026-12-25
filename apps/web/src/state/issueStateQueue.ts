@@ -1,5 +1,6 @@
-import type { IssueState } from "@t3tools/contracts";
-import { AsyncResult, type Atom } from "effect/reactivity";
+import type { IssueState } from "@t3tools/contracts/issue";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
 
 import {
   createIssueTabIconQueue,

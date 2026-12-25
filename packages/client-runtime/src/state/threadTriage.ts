@@ -1,4 +1,4 @@
-import type { ThreadTriageLabel } from "@t3tools/contracts";
+import type { ThreadTriageLabel } from "@t3tools/contracts/threadTriage";
 
 export interface ThreadTriageShell {
   readonly triageLabel?: ThreadTriageLabel | null;

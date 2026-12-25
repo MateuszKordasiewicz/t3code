@@ -2,7 +2,7 @@
  * What a standalone tracker package may ask of the server it runs in: the credential the user
  * saved in Settings. Git-host trackers never need it; their CLIs carry their own credentials.
  */
-import type { IssueTrackerAccountId, IssueTrackerKind } from "@t3tools/contracts";
+import type { IssueTrackerAccountId, IssueTrackerKind } from "@t3tools/contracts/issue";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
@@ -40,6 +40,7 @@ export function asIssueTrackerAccount(
     Effect.provideService(effect, IssueTrackerAccount, accountId);
   const {
     discoverProject,
+    getIssueSummaries,
     getIssueLink,
     create,
     comment,
@@ -59,6 +60,7 @@ export function asIssueTrackerAccount(
     parseIssueUrl: api.parseIssueUrl,
     getViewer: (input) => as(api.getViewer(input)),
     listIssues: (input) => as(api.listIssues(input)),
+    getIssueSummaries: getIssueSummaries && ((input) => as(getIssueSummaries(input))),
     getIssue: (input) => as(api.getIssue(input)),
     getComments: (input) => as(api.getComments(input)),
     getIssueLink: getIssueLink && ((input) => as(getIssueLink(input))),

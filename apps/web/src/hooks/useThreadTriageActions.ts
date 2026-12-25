@@ -3,17 +3,18 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { ScopedThreadRef, ThreadTriageLabel } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ThreadTriageLabel } from "@t3tools/contracts/threadTriage";
+import { useGT, useMessages } from "gt-react";
 
 import { requestThreadTriageNote } from "../components/ThreadTriageNoteDialog";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { m } from "../i18n/messages";
 import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 
 export function useThreadTriageActions() {
   const gt = useGT();
+  const m = useMessages();
   const setTriageLabel = useOrchestrationCommand(threadEnvironment.setTriageLabel, {
     reportFailure: false,
   });

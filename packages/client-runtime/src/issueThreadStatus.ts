@@ -1,5 +1,6 @@
-import { threadIssueKeyOf, type EnvironmentId, type ThreadIssueKey } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { threadIssueKeyOf, type ThreadIssueKey } from "@t3tools/contracts/issue";
+import * as Atom from "effect/reactivity/Atom";
 
 import { arrayElementsEqual } from "./state/entities.ts";
 import type { EnvironmentThreadShell } from "./state/models.ts";

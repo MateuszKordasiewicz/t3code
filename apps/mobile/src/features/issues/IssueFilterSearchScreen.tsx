@@ -2,7 +2,8 @@ import { useAtom } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { offeredIssueLabels } from "@t3tools/client-runtime/issue-list";
 import type { IssueCandidatesTarget } from "@t3tools/client-runtime/state/issues";
-import type { IssueLabel } from "@t3tools/contracts";
+import type { IssueLabel } from "@t3tools/contracts/issue";
+import { foldSearchText } from "@t3tools/shared/path";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 
@@ -11,10 +12,13 @@ import { PullRequestLabelDot } from "../pull-requests/PullRequestLabelDot";
 import { PullRequestAvatar } from "../pull-requests/PullRequestPresentation";
 import { pullRequestLabelColor } from "../pull-requests/pullRequestList";
 import { IssueCandidatesSheet } from "./IssueCandidatesSheet";
-import { issueListFiltersAtom, unofferedIssueFilters } from "./issueListFilters";
+import { unofferedIssueFilters } from "@t3tools/client-runtime/issue-list";
+import { withTextDirectionMark } from "@t3tools/shared/textDirection";
+import { issueListFiltersAtom } from "./issueListFilters";
 
 const matches = (needle: string, ...fields: ReadonlyArray<string | null | undefined>) =>
-  needle.length === 0 || fields.some((field) => field?.toLowerCase().includes(needle));
+  needle.length === 0 ||
+  fields.some((field) => field != null && foldSearchText(field).includes(needle));
 
 /** Searches every listed scope's labels or people for the issue list's filter. */
 export function IssueFilterSearchScreen({
@@ -32,7 +36,7 @@ export function IssueFilterSearchScreen({
   const known = { ...fromScopes, labels: offeredIssueLabels(fromScopes.labels, seenLabels) };
   const [filters, setFilters] = useAtom(issueListFiltersAtom);
   const [query, setQuery] = useState("");
-  const needle = query.trim().toLowerCase();
+  const needle = foldSearchText(query.trim());
   const labels = kind === "labels";
   const unoffered = unofferedIssueFilters(filters, known);
   const candidates = labels
@@ -44,7 +48,7 @@ export function IssueFilterSearchScreen({
         .map((label) => ({
           key: label.name,
           title: label.name,
-          ...(label.description ? { subtitle: label.description } : {}),
+          ...(label.description ? { subtitle: withTextDirectionMark(label.description) } : {}),
           leading: <PullRequestLabelDot color={pullRequestLabelColor(label.color)} />,
           selected: filters.labels.includes(label.name),
         }))

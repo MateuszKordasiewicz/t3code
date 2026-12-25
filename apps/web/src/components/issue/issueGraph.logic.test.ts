@@ -1,5 +1,6 @@
 import type { EnvironmentIssueEntry } from "@t3tools/client-runtime/issue-list";
-import { EnvironmentId, IssueTrackerKind, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import { describe, expect, it } from "vite-plus/test";
 
 import { layoutIssueGraph, type IssueGraphNode, type IssueGraphProject } from "./issueGraph.logic";

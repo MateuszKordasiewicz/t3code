@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { T, useGT } from "gt-react";
 import { create } from "zustand";
-import { THREAD_TRIAGE_NOTE_MAX_LENGTH } from "@t3tools/contracts";
+import { THREAD_TRIAGE_NOTE_MAX_LENGTH } from "@t3tools/contracts/threadTriage";
 
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";

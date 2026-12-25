@@ -14,6 +14,10 @@ import TagsMigration from "../persistence/Migrations/115_WorkflowRunTags.ts";
 import MailMigration from "../persistence/Migrations/117_WorkflowMailSender.ts";
 import PoolsMigration from "../persistence/Migrations/118_WorkflowPools.ts";
 import SubjectMigration from "../persistence/Migrations/119_WorkflowRunSubject.ts";
+import OpenedRunReceiptsMigration from "../persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
+import TagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
+import ResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
+import StepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
 import { WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import { WorkflowForge } from "./WorkflowForge.ts";
@@ -72,6 +76,10 @@ it.live(
           Effect.andThen(MailMigration),
           Effect.andThen(PoolsMigration),
           Effect.andThen(SubjectMigration),
+          Effect.andThen(OpenedRunReceiptsMigration),
+          Effect.andThen(TagIndexMigration),
+          Effect.andThen(ResultPreviewsMigration),
+          Effect.andThen(StepMessageMigration),
         ),
         database,
       );
@@ -113,6 +121,7 @@ it.live(
               WorkflowForge.of({
                 issues: {
                   list: noForge,
+                  listPage: noForge,
                   read: noForge,
                   comment: noForge,
                   setState: noForge,
