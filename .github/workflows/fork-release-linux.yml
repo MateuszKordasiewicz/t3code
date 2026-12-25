@@ -54,7 +54,7 @@ jobs:
         run: |
           # Azure reserves larger run numbers for its releases.
           test "$RUN_NUMBER" -lt 1000000000
-          node scripts/resolve-nightly-release.ts \
+          node azure-pipelines/resolve-nightly-release.cjs \
             --date "$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d "$SHA")" \
             --run-number "$RUN_NUMBER" \
             --sha "$SHA" \

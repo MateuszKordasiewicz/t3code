@@ -115,7 +115,7 @@ main() {
 
   # The commit's date keeps a rerun from ranking an old commit above newer builds.
   date="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d "$sha")"
-  version="$(run_logged node scripts/resolve-nightly-release.ts --date "$date" --run-number "$T3_RUN_NUMBER" --sha "$sha" | sed -n 's/^version=//p')"
+  version="$(run_logged node azure-pipelines/resolve-nightly-release.cjs --date "$date" --run-number "$T3_RUN_NUMBER" --sha "$sha" | sed -n 's/^version=//p')"
   if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ ]]; then
     echo "Could not resolve the nightly version" >&2
     return 1
