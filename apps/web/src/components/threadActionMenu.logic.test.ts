@@ -106,6 +106,7 @@ describe("buildSidebarThreadMenuItems", () => {
       ]);
     expect(disabled(items)).toEqual([
       "pin",
+      "triage:my-move",
       "rename",
       "regenerate-title",
       "organize",
