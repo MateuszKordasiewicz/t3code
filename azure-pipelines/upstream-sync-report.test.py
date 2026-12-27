@@ -272,7 +272,7 @@ class ReportTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("vm", ROOT / "upstream-sync-vm.py")
         vm = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(vm)
-        payload = bytes(range(256)) * 1200
+        payload = bytes(range(256)) * 2300
         class Pilot:
             directory = self.work
             name = "t3-upstream-42-1"
@@ -287,7 +287,8 @@ class ReportTest(unittest.TestCase):
         vm.collect(pilot, "guest", view, "repair")
         self.assertEqual((self.work / "repaired.pack").read_bytes(), payload)
         self.assertEqual(pilot.calls, (len(payload) + vm.CHUNK - 1) // vm.CHUNK)
-        view["output"] = f"T3_TURN worker run\nT3_REPAIR_OK {'a' * 40} {'b' * 64} {512 * 1024 + 1}"
+        self.assertGreater(pilot.calls, 100)
+        view["output"] = f"T3_TURN worker run\nT3_REPAIR_OK {'a' * 40} {'b' * 64} {1024 * 1024 + 1}"
         with self.assertRaisesRegex(RuntimeError, "pack limit"):
             vm.collect(pilot, "guest", view, "repair")
 

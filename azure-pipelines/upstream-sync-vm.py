@@ -23,7 +23,7 @@ VM = ("https://management.azure.com/subscriptions/59e703b0-a79b-49da-9f12-c1604e
       "/virtualMachines/t3-private-pilot")
 API = "api-version=2025-04-01"
 CHUNK = 5600
-MAX_PACK = 512 * 1024
+MAX_PACK = 1024 * 1024
 SHA = r"[0-9a-f]{40}"
 BUILD_PIPELINE = 26
 BUILD_ARTIFACT = "t3-linux-server"
@@ -437,7 +437,7 @@ def collect(pilot, script, view, mode):
         if len(lines) != 2 or not re.fullmatch(r"T3_TURN [\w:%.-]+ [\w:%.-]+", lines[0], re.ASCII):
             raise RuntimeError("The pilot did not confirm a completed T3 turn.")
         print(f"Completed T3 turn {lines.pop(0).removeprefix('T3_TURN ')}.", flush=True)
-    header = re.fullmatch(rf"T3_REPAIR_OK ({SHA}) ([0-9a-f]{{64}}) ([0-9]{{1,6}})", "\n".join(lines))
+    header = re.fullmatch(rf"T3_REPAIR_OK ({SHA}) ([0-9a-f]{{64}}) ([0-9]{{1,7}})", "\n".join(lines))
     if not header:
         raise RuntimeError("The pilot did not return candidate metadata.")
     commit, checksum, size_text = header.groups()

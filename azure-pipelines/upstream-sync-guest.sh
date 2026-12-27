@@ -132,7 +132,7 @@ case "$T3_SYNC_ACTION" in
     exit
     ;;
   read)
-    [[ "$T3_SYNC_PART" =~ ^[0-9]{1,2}$ ]]
+    [[ "$T3_SYNC_PART" =~ ^[0-9]{1,3}$ ]]
     # Run Command retains at most 4 KiB per stream. Each half fits after Base64 encoding.
     part=$((10#$T3_SYNC_PART * 2))
     dd if="$directory/candidate.pack" bs=2800 skip="$part" count=1 status=none | base64 -w0
@@ -450,7 +450,7 @@ commit=$(git -c user.name='T3 Code upstream sync' -c user.email='t3code-upstream
 # The transfer commit makes the hosted merge tree a delta base without changing the candidate's parents.
 transfer=$(git -c user.name='T3 Code upstream sync' -c user.email='t3code-upstream-sync@users.noreply.github.com' \
   commit-tree "$tree" -p "$baseline" -m 'Transfer upstream repair tree')
-printf '%s\n%s\n^%s\n' "$commit" "$transfer" "$baseline" |
+printf '%s\n%s\n^%s\n^%s\n^%s\n' "$commit" "$transfer" "$baseline" "$base" "$upstream" |
   git pack-objects --stdout --revs --thin > "$work/candidate.pack"
 printf '%s\n' "$commit" > "$work/candidate.commit"
 WORKER
@@ -511,9 +511,9 @@ esac
 emit_report
 
 # Read workspace files as t3. The model controls that directory.
-runuser -u t3 -- timeout 5 head -c 524289 "$directory/work/candidate.pack" > "$directory/candidate.pack"
+runuser -u t3 -- timeout 5 head -c 1048577 "$directory/work/candidate.pack" > "$directory/candidate.pack"
 size=$(stat -c %s "$directory/candidate.pack")
-((size > 0 && size <= 524288)) || guest_error 'candidate pack exceeds the transfer limit'
+((size > 0 && size <= 1048576)) || guest_error 'candidate pack exceeds the transfer limit'
 commit=$(runuser -u t3 -- timeout 5 head -c 42 "$directory/work/candidate.commit")
 [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || guest_error 'invalid candidate id'
 if [[ "$T3_SYNC_MODE" == repair ]]; then
