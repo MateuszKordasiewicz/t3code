@@ -2,17 +2,16 @@ import type { HeldIssuePage } from "@t3tools/client-runtime/issue-list";
 import { pullRequestFilterProjects } from "@t3tools/client-runtime/pull-request-project-filter";
 import type { IssueListTarget } from "@t3tools/client-runtime/state/issues";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   ISSUE_LIST_MAX_EXCLUDED_PROJECTS,
   ISSUE_LIST_MAX_INCLUDED_PROJECTS,
-  type EnvironmentId,
   type IssueListInput,
-  type ProjectId,
-} from "@t3tools/contracts";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+} from "@t3tools/contracts/issue";
 
 import type { IssuesSearch } from "./IssuesPage";
 import {
+  boundIssueFilterText,
   issueIncludedProjects,
   legacyIssueProject,
   type IssueProjectPair,
@@ -24,7 +23,7 @@ type IssueProject = Pick<EnvironmentProject, "environmentId" | "id">;
 const bounded = (value: unknown): string | undefined => {
   const text = typeof value === "number" ? String(value) : value;
   const trimmed = typeof text === "string" ? text.trim() : "";
-  return trimmed ? trimmed.slice(0, splitsSurrogatePair(trimmed, 200) ? 199 : 200) : undefined;
+  return trimmed ? boundIssueFilterText(trimmed) || undefined : undefined;
 };
 
 const labels = (raw: unknown): ReadonlyArray<string> | undefined => {
@@ -173,6 +172,7 @@ export function issueListTargets(
 
   // Before the project list loads, the saved exclusions still apply.
   const hidden = search.hideProjects;
+  if (!hidden?.length) return environmentIds.map((environmentId) => ({ environmentId, input }));
   const keys = issueProjectKeys(hidden);
   return environmentIds.flatMap((environmentId) => {
     const own = projects.filter((project) => project.environmentId === environmentId);
@@ -180,7 +180,7 @@ export function issueListTargets(
     const excludeProjectIds = (
       own.length > 0
         ? own.filter((project) => keys.has(projectKey(project))).map((project) => project.id)
-        : (hidden ?? [])
+        : hidden
             .filter(([environment]) => environment === environmentId)
             .map(([, projectId]) => projectId)
     ).slice(0, ISSUE_LIST_MAX_EXCLUDED_PROJECTS);

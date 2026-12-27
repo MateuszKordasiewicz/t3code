@@ -1,5 +1,5 @@
 import * as Option from "effect/Option";
-import type { AsyncResult } from "effect/reactivity";
+import type * as AsyncResult from "effect/reactivity/AsyncResult";
 
 /** The issue detail query's `staleTimeMs` (client-runtime `createIssueEnvironmentAtoms`). */
 export const ISSUE_DETAIL_STALE_MS = 30_000;

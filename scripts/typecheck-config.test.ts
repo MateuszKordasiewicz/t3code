@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Resolves workspace tsconfig paths synchronously in Node.
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 import ts from "typescript-legacy";

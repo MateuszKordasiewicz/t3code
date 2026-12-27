@@ -1,15 +1,14 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as Schema from "effect/Schema";
 
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import {
-  EnvironmentId,
   ISSUE_LIST_MAX_EXCLUDED_PROJECTS,
   ISSUE_LIST_MAX_INCLUDED_PROJECTS,
   IssueInvolvement,
   IssueListState,
-  ProjectId,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
-import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+} from "@t3tools/contracts/issue";
 
 import type { IssueGraphGroupBy } from "./issueGraph.logic";
 
@@ -52,8 +51,9 @@ const STORAGE_KEY = "t3.issues.preferences";
 const TEXT_MAX = 200;
 const LABELS_MAX = 20;
 const BoundedPreference = Schema.String.check(Schema.isMaxLength(TEXT_MAX));
-const bounded = (value: string) =>
-  value.slice(0, splitsSurrogatePair(value, TEXT_MAX) ? TEXT_MAX - 1 : TEXT_MAX);
+
+export const boundIssueFilterText = (value: string) => graphemePrefix(value, TEXT_MAX);
+
 export const IssueListPreferencesSchema = Schema.Struct({
   who: IssueInvolvement,
   status: IssueListState,
@@ -109,6 +109,13 @@ export function issueIncludedProjects(
 /** Only list controls are remembered. The selected issue remains a URL and right-panel concern. */
 export function issueListPreferences(search: IssueListPreferences): IssueListPreferences {
   const project = legacyIssueProject(search);
+  const host = search.host ? boundIssueFilterText(search.host) : "";
+  const q = search.q ? boundIssueFilterText(search.q) : "";
+  const label = search.label
+    ?.slice(0, LABELS_MAX)
+    .map(boundIssueFilterText)
+    .filter((entry) => entry.length > 0);
+  const assignee = search.assignee ? boundIssueFilterText(search.assignee) : "";
   return {
     who: search.who,
     status: search.status,
@@ -119,10 +126,10 @@ export function issueListPreferences(search: IssueListPreferences): IssueListPre
       ? { hideProjects: search.hideProjects.slice(0, ISSUE_LIST_MAX_EXCLUDED_PROJECTS) }
       : {}),
     ...(project ? { issueServer: project.environmentId, issueProject: project.projectId } : {}),
-    ...(search.host ? { host: bounded(search.host) } : {}),
-    ...(search.q ? { q: bounded(search.q) } : {}),
-    ...(search.label?.length ? { label: search.label.slice(0, LABELS_MAX).map(bounded) } : {}),
-    ...(search.assignee ? { assignee: bounded(search.assignee) } : {}),
+    ...(host ? { host } : {}),
+    ...(q ? { q } : {}),
+    ...(label?.length ? { label } : {}),
+    ...(assignee ? { assignee } : {}),
     ...(search.order ? { order: search.order } : {}),
     ...(search.view ? { view: search.view } : {}),
     ...(search.group ? { group: search.group } : {}),

@@ -3,13 +3,13 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import {
-  resolveThreadListV2RowStatus,
+  resolveThreadListRowStatus,
   threadHasUnseenCompletion,
-  type ThreadListV2Status,
-} from "../threads/threadListV2";
+  type ThreadListStatus,
+} from "@t3tools/client-runtime/state/thread-list";
 
 /** The thread list's row status, with `ready` split into an unseen `done` and a plain `idle`. */
-export type IssueThreadBoxStatus = Exclude<ThreadListV2Status, "ready"> | "done" | "idle";
+export type IssueThreadBoxStatus = Exclude<ThreadListStatus, "ready"> | "done" | "idle";
 
 // Web's resolveThreadStatusPill order, most urgent first, so both clients pick the same thread.
 const RANK: ReadonlyArray<IssueThreadBoxStatus> = [
@@ -25,7 +25,7 @@ const RANK: ReadonlyArray<IssueThreadBoxStatus> = [
 ];
 
 function listStatus(thread: EnvironmentThreadShell): IssueThreadBoxStatus {
-  const status = resolveThreadListV2RowStatus(thread);
+  const status = resolveThreadListRowStatus(thread);
   if (status === "ready") return threadHasUnseenCompletion(thread) ? "done" : "idle";
   // The list shows an idle runtime as waiting; it ranks as idle, behind a failure.
   if (status === "waiting" && thread.runtime?.status === "idle") return "idle";

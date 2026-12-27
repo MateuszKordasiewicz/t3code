@@ -11,7 +11,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 import { environmentThreadShells } from "../../state/threads";
-import { DONE_STATUS_LABEL, STATUS_LABEL_BY_STATUS } from "../threads/thread-list-v2-items";
+import { DONE_STATUS_LABEL, STATUS_LABEL_BY_STATUS } from "../threads/thread-list-items";
 import { issueThreadStatusBox, type IssueThreadBoxStatus } from "./issueThreadStatusBox.logic";
 
 const { openIssueThreadsAtom } = createIssueThreadAtoms(

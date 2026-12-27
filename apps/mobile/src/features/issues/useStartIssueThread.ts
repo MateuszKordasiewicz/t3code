@@ -3,13 +3,13 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { issueThreadLinkTarget } from "@t3tools/client-runtime/issue-links";
 import { issueThreadPrompt } from "@t3tools/client-runtime/issue-presentation";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope, type IssueDetail } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
-import { msg } from "gt-react-native";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { IssueDetail } from "@t3tools/contracts/issue";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { msg, useMessages } from "gt-react-native";
 import { useRef } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
-import { m } from "../../i18n/messages";
 import { useEnvironmentScope } from "../../state/session";
 import {
   createNewTaskDraft,
@@ -26,6 +26,7 @@ import { issueTarget, type IssueParams } from "./issueParams";
  * Null until the detail (and its body) has loaded, or when this connection cannot run threads.
  */
 export function useStartIssueThread(params: IssueParams, detail: IssueDetail | null) {
+  const m = useMessages();
   const target = issueTarget(params);
   const navigation = useNavigation();
   const connected = usePullRequestConnected(params.environmentId);

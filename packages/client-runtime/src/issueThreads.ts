@@ -1,4 +1,5 @@
-import type { IssueLinkedThreadsResult, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { IssueLinkedThreadsResult } from "@t3tools/contracts/issue";
 
 import { isThreadWorking } from "./state/threadInbox.ts";
 

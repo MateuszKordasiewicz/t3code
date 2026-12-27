@@ -8,9 +8,11 @@ import {
 } from "@t3tools/client-runtime/state/issues";
 import { useAtomValue } from "@effect/atom-react";
 import { environmentSessionGenerationAtom } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, IssueState, ThreadIssueLink } from "@t3tools/contracts";
+import { useMessages } from "gt-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { IssueState, ThreadIssueLink } from "@t3tools/contracts/issue";
 import * as Effect from "effect/Effect";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { connectionAtomRuntime } from "../connection/runtime";
@@ -23,7 +25,7 @@ import {
   type IssueDetailStateAtom,
 } from "./issueStateQueue";
 import { environmentPresentations } from "./presentation";
-import { formatEnvironmentQueryError, useEnvironmentQuery } from "./query";
+import { formatEnvironmentQueryError, useEnvironmentQueryData } from "./query";
 
 export type { IssueListTarget };
 
@@ -34,29 +36,24 @@ export const issueEnvironment = createIssueEnvironmentAtoms(connectionAtomRuntim
     }),
 });
 
-const linkedIssueRef = ({ projectId, tracker, host, scope, key }: ThreadIssueLink) => ({
-  projectId,
-  tracker,
-  host,
-  scope,
-  key,
-});
+function useLinkedIssueReadMode(environmentId: EnvironmentId, enabled: boolean) {
+  return useAtomValue(environmentPresentations.serverConfigsAtom, (configs) => {
+    if (!enabled) return null;
+    const capabilities = configs.get(environmentId)?.environment.capabilities;
+    if (capabilities?.issues !== true) return null;
+    return capabilities.gitLabIssueSummaries === true ? "summary" : "detail";
+  });
+}
 
 export function useLinkedIssueDetail(
   environmentId: EnvironmentId,
   link: ThreadIssueLink | undefined,
   mountScope?: "sidebar" | "thread-details" | "linked-items" | "sidebar-tooltip",
 ) {
-  const issuesSupported = useAtomValue(
-    environmentPresentations.serverConfigsAtom,
-    (configs) =>
-      link !== undefined && configs.get(environmentId)?.environment.capabilities.issues === true,
+  const mode = useLinkedIssueReadMode(environmentId, link !== undefined);
+  return useEnvironmentQueryData(
+    link && mode ? issueEnvironment.linked(environmentId, link, mode, mountScope) : null,
   );
-  return useEnvironmentQuery(
-    link && issuesSupported
-      ? issueEnvironment.detail({ environmentId, input: linkedIssueRef(link) }, mountScope)
-      : null,
-  ).data;
 }
 
 function sidebarLinksKey(links: ReadonlyArray<ThreadIssueLink>): string {
@@ -128,12 +125,7 @@ export function useSidebarLinkedIssueState(
   environmentId: EnvironmentId,
   links: ReadonlyArray<ThreadIssueLink> | undefined,
 ) {
-  const issuesSupported = useAtomValue(
-    environmentPresentations.serverConfigsAtom,
-    (configs) =>
-      Boolean(links?.length) &&
-      configs.get(environmentId)?.environment.capabilities.issues === true,
-  );
+  const issuesSupported = useLinkedIssueReadMode(environmentId, Boolean(links?.length)) !== null;
   const linksKey = issuesSupported && links ? sidebarLinksKey(links) : "";
   const details = sidebarDetailAtoms(environmentId, linksKey);
   const sessionGeneration = useAtomValue(
@@ -161,19 +153,25 @@ export function useSidebarLinkedIssueState(
   );
 }
 
-const mergedIssueLists = createMergedIssueListAtoms(issueEnvironment, formatEnvironmentQueryError);
+const mergedIssueLists = createMergedIssueListAtoms(issueEnvironment);
 
 /** The same listing read across every connected environment, as the pull-request page does. */
-export function useIssueList(targets: ReadonlyArray<IssueListTarget>): MergedIssueList & {
+export function useIssueList(targets: ReadonlyArray<IssueListTarget>): Omit<
+  MergedIssueList,
+  "failure"
+> & {
+  readonly error: string | null;
   readonly readAnswers: () => MergedIssueList["answers"];
   readonly refresh: () => void;
   readonly reload: () => void;
   readonly retry: () => void;
 } {
   const list = mergedIssueLists.atom(targets);
-  const view = useAtomValue(list);
+  const { failure, ...view } = useAtomValue(list);
+  const m = useMessages();
   return {
     ...view,
+    error: failure === null ? null : formatEnvironmentQueryError(failure, m),
     readAnswers: () => appAtomRegistry.get(list).answers,
     refresh: () => mergedIssueLists.refresh(appAtomRegistry, targets, "manual"),
     reload: () => mergedIssueLists.refresh(appAtomRegistry, targets, "background"),
@@ -186,12 +184,11 @@ export function refreshIssueLists(environmentId: EnvironmentId) {
   mergedIssueLists.refreshEnvironment(appAtomRegistry, environmentId);
 }
 
-const mergedIssueCandidates = createMergedIssueCandidatesAtoms(
-  issueEnvironment.candidates,
-  formatEnvironmentQueryError,
-);
+const mergedIssueCandidates = createMergedIssueCandidatesAtoms(issueEnvironment.candidates);
 
 /** The labels and people of every scope a list filter covers; no targets reads nothing. */
 export function useIssueFilterCandidates(targets: ReadonlyArray<IssueCandidatesTarget>) {
-  return useAtomValue(mergedIssueCandidates.atom(targets));
+  const { failure, ...view } = useAtomValue(mergedIssueCandidates.atom(targets));
+  const m = useMessages();
+  return { ...view, error: failure === null ? null : formatEnvironmentQueryError(failure, m) };
 }

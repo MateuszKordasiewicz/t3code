@@ -4,7 +4,8 @@ import {
   createIssueThreadAtoms,
   issueThreadIndexKey,
 } from "@t3tools/client-runtime/issue-thread-status";
-import type { EnvironmentId, ThreadIssueKey } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadIssueKey } from "@t3tools/contracts/issue";
 import { useNavigate } from "@tanstack/react-router";
 import { plural, part, n, useGT, useMessages } from "gt-react";
 

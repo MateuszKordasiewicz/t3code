@@ -1,13 +1,14 @@
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  isLiveSubagentShell,
   threadIssueKeysEqual,
   type IssueContinuationResult,
   type IssueContinuationSource,
+} from "@t3tools/contracts/issue";
+import {
+  isLiveSubagentShell,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadShellSnapshot,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

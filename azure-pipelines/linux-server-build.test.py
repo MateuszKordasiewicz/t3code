@@ -30,7 +30,7 @@ case "${0##*/}:$1" in
     mkdir -p native/resource-monitor/target/release
     touch native/resource-monitor/target/release/t3-resource-monitor
     ;;
-  node:scripts/resolve-nightly-release.ts) echo 'version=1.2.3-nightly.20261124.42' ;;
+  node:azure-pipelines/resolve-nightly-release.cjs) echo 'version=1.2.3-nightly.20261124.42' ;;
   node:scripts/update-release-package-versions.ts|node:scripts/apply-web-brand-assets.ts|node:apps/server/scripts/cli.ts) ;;
   node:scripts/build-cli-archive.ts)
     mkdir -p release-cli

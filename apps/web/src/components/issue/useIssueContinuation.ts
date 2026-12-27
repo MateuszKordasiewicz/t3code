@@ -1,19 +1,17 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { issueThreadPrompt } from "@t3tools/client-runtime/issue-presentation";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   IssueContinuationResult,
   IssueDetail,
-  ThreadId,
   ThreadIssueLinkTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/issue";
 import { useRouter } from "@tanstack/react-router";
-import { msg } from "gt-react";
+import { msg, useMessages } from "gt-react";
 import { useRef, useState } from "react";
 
 import { toastManager } from "~/components/ui/toast";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
-import { m } from "~/i18n/messages";
 import { issueEnvironment } from "~/state/issues";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
@@ -27,6 +25,7 @@ const blockedCopy = {
 } satisfies Record<Exclude<IssueContinuationResult["status"], "ready">, string>;
 
 export function useIssueContinuation(environmentId: EnvironmentId) {
+  const m = useMessages();
   const router = useRouter();
   const newThread = useNewThreadHandler();
   const check = useAtomCommand(issueEnvironment.checkContinuation, { reportFailure: false });

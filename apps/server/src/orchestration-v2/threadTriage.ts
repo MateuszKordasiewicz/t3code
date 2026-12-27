@@ -1,8 +1,8 @@
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2Command,
-  ThreadTriageLabel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ThreadTriageLabel } from "@t3tools/contracts/threadTriage";
 import type * as DateTime from "effect/DateTime";
 
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";

@@ -1,13 +1,10 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import {
-  IssueTrackerKind,
-  ProviderInstanceId,
-  RuntimeRequestId,
-  ThreadId,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -32,10 +29,11 @@ const layer = GitVcsDriver.layer.pipe(
   Layer.provideMerge(VcsProcess.layer),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
-const layerLegacy = Layer.merge(
-  layer,
-  Layer.mock(TaskFolders.TaskFolders)({ find: () => Effect.succeed(null) }),
-);
+const layerLegacy = layerTaskFoldersWithGit({
+  workspaceRoot: "/unset",
+  trackedFolders: [],
+  thread: null,
+}).pipe(Layer.provideMerge(layer));
 const threadId = ThreadId.make("original");
 const projectId = taskFoldersTestProjectId;
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -120,14 +118,15 @@ const setup = Effect.fn("test.setupIssueContinuation")(function* (state?: TaskFo
       "Initial",
     ]);
   });
-  const taskFolder = yield* Effect.gen(function* () {
-    if (state === undefined) return null;
-    state.workspaceRoot = projectRoot;
-    state.trackedFolders = [
+  const createTaskFolder = Effect.fn("test.createContinuationTaskFolder")(function* (
+    targetState: TaskFoldersTestState,
+  ) {
+    targetState.workspaceRoot = projectRoot;
+    targetState.trackedFolders = [
       { name: "api", path: path.join(projectRoot, "api") },
       { name: "web", path: path.join(sandbox, "web") },
     ];
-    for (const repository of state.trackedFolders) yield* initRepository(repository.path);
+    for (const repository of targetState.trackedFolders) yield* initRepository(repository.path);
     const taskFolders = yield* TaskFolders.TaskFolders;
     const plan = yield* taskFolders.plan({ projectId });
     if (plan === null) throw new Error("Expected a task folder plan");
@@ -140,6 +139,7 @@ const setup = Effect.fn("test.setupIssueContinuation")(function* (state?: TaskFo
     });
     return created.taskFolder;
   });
+  const taskFolder = state === undefined ? null : yield* createTaskFolder(state);
   const worktreePath = taskFolder?.projectPath ?? path.join(sandbox, "linked checkout");
   if (taskFolder === null) {
     yield* initRepository(projectRoot);

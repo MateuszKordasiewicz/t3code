@@ -5,7 +5,7 @@
  */
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
-// @effect-diagnostics nodeBuiltinImport:off - fs.watch filters the Beads marker without polling.
+// oxlint-disable effecttsgo/node-builtin-import -- fs.watch filters the Beads marker without polling.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as Config from "effect/Config";
@@ -23,7 +23,7 @@ import {
   type IssueComment,
   type IssueState,
   type IssueViewerPermissions,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/issue";
 import {
   IssueTrackerError,
   type IssueProjectDiscovery,

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 
 import {
   issueListPreferences,
@@ -10,8 +10,10 @@ import {
   readIssueListPreferences,
   writeIssueListPreferences,
 } from "./issueListPreferences";
-import { ISSUE_SAVED_VIEWS, issueViewMatches } from "./issueSavedViews";
+import { ISSUE_SAVED_VIEWS } from "./issueSavedViews";
 import { setAllIssueProjectsShown, setIssueProjectShown } from "./issuesSearch.logic";
+
+const issueViewMatches = ISSUE_SAVED_VIEWS.matches;
 
 const decodePreferences = Schema.decodeOption(IssueListPreferencesSchema);
 const decodeSavedViews = Schema.decodeSync(Schema.fromJsonString(ISSUE_SAVED_VIEWS.schema));

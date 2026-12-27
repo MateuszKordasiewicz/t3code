@@ -1,14 +1,9 @@
 import "~/index.css";
 import type { EnvironmentIssueEntry } from "@t3tools/client-runtime/issue-list";
-import { EnvironmentId, IssueTrackerKind, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-
-vi.mock(import("./IssueThreadStatusBox"), () => ({
-  useIssueThreadStatus: (() => null) as never,
-  IssueThreadStatusBoxSpacer: (() => null) as never,
-  IssueThreadStatusBoxView: (() => null) as never,
-}));
 
 import { render } from "../../../test/render";
 import { IssueGraphView } from "./IssueGraphView";

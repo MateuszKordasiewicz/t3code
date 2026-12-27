@@ -1,8 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { issueThreads } from "@t3tools/client-runtime/issue-threads";
 import { visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
-import { EnvironmentId, ThreadId, type IssueSummary } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { IssueSummary } from "@t3tools/contracts/issue";
+import * as Atom from "effect/reactivity/Atom";
 
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { issueEnvironment } from "../../state/issues";

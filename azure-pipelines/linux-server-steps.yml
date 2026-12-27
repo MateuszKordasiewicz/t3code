@@ -69,7 +69,7 @@ steps:
       test "$(git rev-parse HEAD)" = "$sha"
       # The commit's date, not the clock, so a re-run cannot rank an old commit above newer builds.
       date="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d "$sha")"
-      version="$(node scripts/resolve-nightly-release.ts --date "$date" --run-number "$(runNumber)" --sha "$sha" | sed -n 's/^version=//p')"
+      version="$(node azure-pipelines/resolve-nightly-release.cjs --date "$date" --run-number "$(runNumber)" --sha "$sha" | sed -n 's/^version=//p')"
       if [[ -z "$version" ]]; then
         echo "Could not resolve the nightly version" >&2
         exit 1
