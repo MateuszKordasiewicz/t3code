@@ -468,6 +468,106 @@ esac
         self.assertEqual(result.returncode, 1)
         self.assertIn("target or the candidate moved", result.stdout)
 
+    def test_patch_transfer_stays_tiny_for_large_shared_tail_locale_catalogs_and_rejects_tampering(self):
+        # Reproduce the thin-pack failure mode: large web (~900 KB) and mobile (~500 KB) locale
+        # catalogs sharing the same path tail (translations/en.json). Thin packs fail to delta
+        # the larger catalog, whereas gzipped binary diffs stay a few KiB.
+        import base64
+        import gzip
+        import json
+
+        web_base = "{\n" + ",\n".join(f'  "k{i:05d}": "Web value {i} {"x" * 55}"' for i in range(11000)) + "\n}\n"
+        mob_base = "{\n" + ",\n".join(f'  "k{i:05d}": "Mobile value {i} {"y" * 40}"' for i in range(7000)) + "\n}\n"
+        self.git("checkout", "-q", "-B", "locale-base", self.common)
+        for rel, body in (
+            ("apps/web/src/i18n/translations/en.json", web_base),
+            ("apps/mobile/src/i18n/translations/en.json", mob_base),
+        ):
+            path = self.repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+        self.git("add", "apps")
+        self.git("commit", "-q", "-m", "locale root")
+        locale_root = self.git("rev-parse", "HEAD").decode().strip()
+
+        self.git("checkout", "-q", "-b", "locale-fork", locale_root)
+        for rel, body in (
+            ("apps/web/src/i18n/translations/en.json", web_base[:-3] + ',\n  "zzzz_fork": "Fork"\n}\n'),
+            ("apps/mobile/src/i18n/translations/en.json", mob_base[:-3] + ',\n  "zzzz_fork": "Fork"\n}\n'),
+        ):
+            (self.repo / rel).write_text(body)
+        self.git("add", "apps")
+        self.git("commit", "-q", "-m", "locale fork")
+        self.base = self.git("rev-parse", "HEAD").decode().strip()
+        self.git("push", "origin", f"+{self.base}:refs/heads/sync/azure-upstream-trial/fixture")
+
+        self.git("checkout", "-q", "-b", "locale-upstream", locale_root)
+        for rel, body in (
+            ("apps/web/src/i18n/translations/en.json", web_base[:-3] + ',\n  "zzzz_up": "Up"\n}\n'),
+            ("apps/mobile/src/i18n/translations/en.json", mob_base[:-3] + ',\n  "zzzz_up": "Up"\n}\n'),
+        ):
+            (self.repo / rel).write_text(body)
+        self.git("add", "apps")
+        self.git("commit", "-q", "-m", "locale upstream")
+        self.source = self.git("rev-parse", "HEAD").decode().strip()
+        self.git("push", str(self.upstream), f"+{self.source}:refs/heads/main")
+        self.env["TRIAL_BASE"] = self.base
+        self.env["TRIAL_UPSTREAM"] = self.source
+
+        prep = self.sync("prepare")
+        self.assert_success(prep)
+        self.assertIn("apps/web/src/i18n/translations/en.json", prep.stdout)
+        baseline = (self.scratch / "inputs").read_text().splitlines()[2]
+        guest = self.root / "guest-locale"
+        guest.mkdir()
+        self.git("init", "-q", cwd=guest)
+        self.git("config", "user.name", "Pilot test", cwd=guest)
+        self.git("config", "user.email", "pilot-test@example.com", cwd=guest)
+        self.git("fetch", str(self.scratch / "artifact" / "input.bundle"), "refs/t3-upstream/input", cwd=guest)
+        self.git("checkout", "--force", "--detach", baseline, cwd=guest)
+        for rel, body in (
+            ("apps/web/src/i18n/translations/en.json", web_base[:-3] + ',\n  "zzzz_fork": "Fork",\n  "zzzz_up": "Up"\n}\n'),
+            ("apps/mobile/src/i18n/translations/en.json", mob_base[:-3] + ',\n  "zzzz_fork": "Fork",\n  "zzzz_up": "Up"\n}\n'),
+        ):
+            (guest / rel).write_text(body)
+        self.git("add", "apps", cwd=guest)
+        tree = self.git("write-tree", cwd=guest).decode().strip()
+        commit = self.git(
+            "commit-tree", tree, "-p", self.base, "-p", self.source, "-m", "chore: repair T3 Code upstream merge",
+            cwd=guest,
+        ).decode().strip()
+        raw_commit = self.git("cat-file", "commit", commit, cwd=guest)
+        patch = self.git("-c", "core.autocrlf=false", "diff", "--binary", "--full-index", "--no-renames",
+                         baseline, commit, cwd=guest)
+        header = json.dumps({
+            "format": "t3-patch-v1",
+            "commit": commit,
+            "tree": tree,
+            "rawCommit": base64.b64encode(raw_commit).decode("ascii"),
+        }, separators=(",", ":")).encode("utf-8") + b"\n"
+        packed = gzip.compress(header + patch, compresslevel=9, mtime=0)
+        self.assertLess(len(packed), 16 * 1024)
+
+        # Tampered tree SHA in header must be rejected before publishing.
+        bad_header = json.dumps({
+            "format": "t3-patch-v1",
+            "commit": commit,
+            "tree": "0" * 40,
+            "rawCommit": base64.b64encode(raw_commit).decode("ascii"),
+        }, separators=(",", ":")).encode("utf-8") + b"\n"
+        (self.scratch / "repaired.pack").write_bytes(gzip.compress(bad_header + patch, compresslevel=9, mtime=0))
+        (self.scratch / "repaired.commit").write_text(commit + "\n")
+        tampered = self.sync("publish")
+        self.assertEqual(tampered.returncode, 1)
+        self.assertIn("invalid Git pack", tampered.stdout)
+
+        # Valid patch reconstructs the exact tree and commit SHA and publishes cleanly.
+        (self.scratch / "repaired.pack").write_bytes(packed)
+        self.assert_success(self.sync("publish"))
+        self.assertEqual(self.git("rev-parse", f"{commit}^{{tree}}").decode().strip(), tree)
+        self.assertEqual(self.git("show", "-s", "--format=%P", commit).decode().strip(),
+                         f"{self.base} {self.source}")
+
     def test_released_candidate_reservation_cannot_be_reacquired_in_the_same_run(self):
         self.failed_candidate()
         self.assert_success(self.sync("prepare-candidate-repair"))

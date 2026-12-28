@@ -303,8 +303,60 @@ publish() {
     commit=$(cat "$SYNC_DIR/repaired.commit")
     [[ "$commit" =~ ^[0-9a-f]{40}$ && "$commit" != "$baseline" ]] ||
       fail "The pilot returned an invalid candidate commit ID."
-    git index-pack --strict --fix-thin --stdin < "$SYNC_DIR/repaired.pack" >/dev/null ||
-      fail "The pilot returned an invalid Git pack."
+    if [[ "$(head -c 4 "$SYNC_DIR/repaired.pack" | tr -d '\0')" == PACK ]]; then
+      git index-pack --strict --fix-thin --stdin < "$SYNC_DIR/repaired.pack" >/dev/null ||
+        fail "The pilot returned an invalid Git pack."
+    else
+      python3 - "$baseline" "$commit" "$SYNC_DIR/repaired.pack" <<'PYUNPACK' ||
+import base64
+import gzip
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+baseline, expected_commit, pack_path = sys.argv[1:4]
+MAX_UNCOMPRESSED = 64 * 1024 * 1024
+with gzip.open(pack_path, "rb") as source:
+    payload = source.read(MAX_UNCOMPRESSED + 1)
+if len(payload) > MAX_UNCOMPRESSED:
+    raise SystemExit("repaired patch exceeds uncompressed size limit")
+header_line, sep, patch = payload.partition(b"\n")
+if not sep:
+    raise SystemExit("missing patch header")
+header = json.loads(header_line.decode("utf-8"))
+if header.get("format") != "t3-patch-v1":
+    raise SystemExit("unsupported patch format")
+if header.get("commit") != expected_commit:
+    raise SystemExit("patch commit mismatch")
+expected_tree = header.get("tree", "")
+if not re.fullmatch(r"[0-9a-f]{40}", expected_tree):
+    raise SystemExit("invalid patch tree")
+raw_commit = base64.b64decode(header.get("rawCommit", ""), validate=True)
+if not raw_commit.startswith(f"tree {expected_tree}\n".encode("ascii")):
+    raise SystemExit("commit tree mismatch")
+with tempfile.TemporaryDirectory() as tmp:
+    env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+    subprocess.run(["git", "read-tree", baseline], env=env, check=True)
+    if patch:
+        subprocess.run(
+            ["git", "-c", "core.autocrlf=false", "apply", "--cached", "--binary", "--whitespace=nowarn"],
+            input=patch, env=env, check=True,
+        )
+    actual_tree = subprocess.check_output(["git", "write-tree"], env=env, text=True).strip()
+if actual_tree != expected_tree:
+    raise SystemExit(f"reconstructed tree {actual_tree} != expected {expected_tree}")
+actual_commit = subprocess.check_output(
+    ["git", "hash-object", "-t", "commit", "-w", "--stdin"], input=raw_commit,
+).decode("ascii").strip()
+if actual_commit != expected_commit:
+    raise SystemExit(f"reconstructed commit {actual_commit} != expected {expected_commit}")
+PYUNPACK
+        fail "The pilot returned an invalid Git pack."
+    fi
     [[ "$(git show -s --format=%P "$commit")" == "$base $upstream" ]] ||
       fail "The repaired candidate does not have the exact target and upstream parents."
     if ! git diff --quiet "$baseline" "$commit" -- azure-pipelines/ infra/azure-private-pilot/; then

@@ -447,11 +447,29 @@ fi
 
 commit=$(git -c user.name='T3 Code upstream sync' -c user.email='t3code-upstream-sync@users.noreply.github.com' \
   commit-tree "$tree" "${parents[@]}" -m 'chore: repair T3 Code upstream merge')
-# The transfer commit makes the hosted merge tree a delta base without changing the candidate's parents.
-transfer=$(git -c user.name='T3 Code upstream sync' -c user.email='t3code-upstream-sync@users.noreply.github.com' \
-  commit-tree "$tree" -p "$baseline" -m 'Transfer upstream repair tree')
-printf '%s\n%s\n^%s\n^%s\n^%s\n' "$commit" "$transfer" "$baseline" "$base" "$upstream" |
-  git pack-objects --stdout --revs --thin > "$work/candidate.pack"
+# Transfer a gzipped binary diff against the baseline tree instead of a thin Git pack.
+# Thin packs fail to delta-compress large locale catalogs that share path tails across web and mobile.
+python3 - "$baseline" "$commit" "$tree" "$work/candidate.pack" <<'PYPACK'
+import base64
+import gzip
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+baseline, commit, tree, output = sys.argv[1:5]
+raw_commit = subprocess.check_output(["git", "cat-file", "commit", commit])
+patch = subprocess.check_output(
+    ["git", "-c", "core.autocrlf=false", "diff", "--binary", "--full-index", "--no-renames", baseline, commit]
+)
+header = json.dumps({
+    "format": "t3-patch-v1",
+    "commit": commit,
+    "tree": tree,
+    "rawCommit": base64.b64encode(raw_commit).decode("ascii"),
+}, separators=(",", ":")).encode("utf-8") + b"\n"
+Path(output).write_bytes(gzip.compress(header + patch, compresslevel=9, mtime=0))
+PYPACK
 printf '%s\n' "$commit" > "$work/candidate.commit"
 WORKER
 
