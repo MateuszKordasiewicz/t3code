@@ -218,7 +218,7 @@ if [[ -z "$failure" ]]; then
 Task: Sync upstream and prepare a full-send candidate
 
 This is the conflict-resolution step of sync-upstream for one bounded batch. The disposable checkout has Azure target $base and is merging pinned public upstream $upstream.
-Follow AGENTS.md. Inspect both parents and the merge base. Keep upstream's structure and reapply the fork's behavior, including Beads and issue links, where both can coexist. Resolve and stage every conflict. Use focused checks where practical.
+Follow AGENTS.md. Inspect both parents and the merge base. Keep upstream's structure and reapply the fork's behavior, including Beads and issue links, where both can coexist. For locale JSON files under apps/*/src/i18n/translations/, preserve upstream's exact key order and append fork-only keys at the end; never sort locale JSON keys alphabetically. Resolve and stage every conflict. Use focused checks where practical.
 Azure handles the full-send steps after your turn: frozen install, changed-file checks, archive build, protected PR and completion on main. Leave HEAD and MERGE_HEAD in place. Do not commit, push, change other workspaces, launch another agent, or edit Azure pipeline or pilot configuration.
 If preserving the fork requires a product choice, leave the conflict and ask a native input question with the user-visible consequence and options. If you cannot resolve the batch for another reason, report the specific blocker. Azure will stop without changing main.
 PROMPT
