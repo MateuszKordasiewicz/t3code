@@ -14,7 +14,10 @@ steps:
       set -euo pipefail
       sudo apt-get update
       sudo apt-get install -y patchelf libatomic1
-      if ! command -v cargo >/dev/null; then
+      if command -v rustup >/dev/null; then
+        rustup toolchain install stable --profile minimal --no-self-update
+        rustup default stable
+      elif ! command -v cargo >/dev/null; then
         curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
         echo "##vso[task.prependpath]$HOME/.cargo/bin"
       fi
