@@ -210,6 +210,73 @@ start_sandbox smoke none
         self.assertNotEqual(replacement.returncode, 0)
         self.assertNotIn(RESULT, replacement.stdout)
 
+    def test_candidate_git_dir_is_removed_after_transfer_when_cleanup_enabled(self):
+        script = '''
+git() { echo "$T3_SOURCE_COMMIT"; }
+candidate_version() { echo 1.2.3-nightly.20261124.42; }
+install_firewall() { :; }
+start_sandbox() { :; }
+cleanup_validation() { :; }
+docker_host() {
+  case "$1" in
+    build) cat >/dev/null ;;
+    network) ;;
+    exec)
+      if [[ " $* " == *" /usr/bin/tar "* ]]; then
+        cat >/dev/null
+        return "${TAR_EXIT:-0}"
+      fi
+      if [[ " $* " == *" core.bare false"* ]]; then
+        if [[ -e "$T3_CANDIDATE_GIT_DIR" ]]; then
+          echo "candidate-git-dir=present"
+        else
+          echo "candidate-git-dir=removed"
+        fi
+        return 19
+      fi
+      ;;
+  esac
+}
+validate_candidate
+'''
+        for name, extra_env, expected_code, expected_exists, expected_marker in (
+            ("cleanup-enabled", {"T3_CLEANUP_CANDIDATE_GIT_DIR": "true"}, 19, False, "candidate-git-dir=removed"),
+            ("cleanup-disabled", {}, 19, True, "candidate-git-dir=present"),
+            ("transfer-failed", {"T3_CLEANUP_CANDIDATE_GIT_DIR": "true", "TAR_EXIT": "23"}, 23, True, None),
+        ):
+            with self.subTest(case=name):
+                bare_dir = self.root / f"candidate-{name}.git"
+                (bare_dir / "objects").mkdir(parents=True)
+                (bare_dir / "HEAD").write_text("ref: refs/heads/main\n")
+                result = self.run_host(
+                    script,
+                    T3_CANDIDATE_GIT_DIR=str(bare_dir),
+                    T3_RUN_NUMBER="42",
+                    **extra_env,
+                )
+                self.assertEqual(result.returncode, expected_code, result.stdout + result.stderr)
+                self.assertEqual(bare_dir.exists(), expected_exists)
+                if expected_marker is not None:
+                    self.assertIn(expected_marker, result.stdout)
+
+    def test_validation_steps_reclaim_hosted_disk_space_and_enable_candidate_git_cleanup(self):
+        steps = (VALIDATE.with_name("upstream-sync-validation-steps.yml")).read_text()
+        reclaim_idx = steps.index("Reclaim hosted runner disk space for isolated validation")
+        fetch_idx = steps.index("Fetch the exact candidate without checking it out")
+        self.assertLess(reclaim_idx, fetch_idx)
+        for path in (
+            "/usr/local/lib/android",
+            "/usr/share/dotnet",
+            "/opt/ghc",
+            "/usr/local/.ghcup",
+            "/usr/share/swift",
+            "/opt/hostedtoolcache/CodeQL",
+            "/usr/local/share/boost",
+        ):
+            self.assertIn(path, steps)
+        self.assertIn("df -h /", steps)
+        self.assertIn('T3_CLEANUP_CANDIDATE_GIT_DIR: "true"', steps)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
