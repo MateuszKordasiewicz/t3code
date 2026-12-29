@@ -22,6 +22,7 @@ def event(notice, identifier="", revision=""):
 
 def scan():
     events = {}
+    main_head = None
     for notice in state.notices("refs/heads/main", include_receipted=True):
         record = notice["record"]
         pending = []
@@ -33,7 +34,11 @@ def scan():
                     raise ValueError("Question does not belong to the recorded incident.")
                 # An already presented question is handled by its native reply event.
                 # Claims and stale pins may only produce a failure notice, never another question.
-                if saved["claim"] or state.git("ls-remote", "origin", "refs/heads/main").stdout.strip() != f"{saved['pins']['base']}\trefs/heads/main":
+                if saved["claim"]:
+                    continue
+                if main_head is None:
+                    main_head = state.git("ls-remote", "origin", "refs/heads/main").stdout.strip()
+                if main_head != f"{saved['pins']['base']}\trefs/heads/main":
                     continue
                 if saved["status"] == "awaiting-answer":
                     if not saved["deliveries"]:
