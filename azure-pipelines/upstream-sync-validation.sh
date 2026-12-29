@@ -35,7 +35,7 @@ start_sandbox() {
   local name=$1 network=$2
   docker_host create --name "$name" --network "$network" --dns 1.1.1.1 \
     --user 21001:21001 --cap-drop ALL --security-opt no-new-privileges \
-    --ipc private --cgroupns private --pids-limit 640 --memory 5g --log-driver none \
+    --ipc private --cgroupns private --pids-limit 640 --memory 12g --log-driver none \
     "$image" /usr/bin/sleep infinity >/dev/null
   docker_host inspect "$name" | jq -e --arg network "$network" '.[0] |
     .Mounts == [] and .Config.User == "21001:21001" and

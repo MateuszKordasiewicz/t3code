@@ -24,7 +24,7 @@ schedules:
 # The only line to change for a self-hosted pool: pool: { name: <pool> }.
 # Any agent must be Ubuntu 24.04 (node-pty's glibc ceiling, scripts/linux-glibc.ts)
 # with passwordless sudo for apt, and about 6 GB of free disk.
-pool: { vmImage: ubuntu-24.04 }
+pool: { name: instablinds-pr-validation-canadacentral }
 
 variables:
   # Increases by one per run of this pipeline; becomes the last version field.

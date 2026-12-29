@@ -101,6 +101,7 @@ stages:
 
       - job: Validate
         displayName: Build and smoke-test the candidate
+        pool: { name: instablinds-pr-validation-canadacentral }
         dependsOn: Prepare
         condition: and(succeeded(), ne(dependencies.Prepare.outputs['candidate.commit'], ''))
         timeoutInMinutes: 90
@@ -166,6 +167,7 @@ stages:
 
       - job: ValidateReplacement
         displayName: Build and smoke-test the replacement
+        pool: { name: instablinds-pr-validation-canadacentral }
         dependsOn: RepairCandidate
         condition: |
           and(succeeded(), eq(dependencies.RepairCandidate.result, 'Succeeded'),
