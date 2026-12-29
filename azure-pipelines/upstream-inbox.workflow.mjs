@@ -3,9 +3,8 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 const { workflow, step, agent, start, skip, every, Tick } = T3;
-const config = JSON.parse(
-  NodeFS.readFileSync(new URL("./upstream-inbox.config.json", import.meta.url), "utf8"),
-);
+const readConfig = () =>
+  JSON.parse(NodeFS.readFileSync(new URL("./upstream-inbox.config.json", import.meta.url), "utf8"));
 const owner = "mcp:launch:08043aa9b0e083fc0d98cb004b21ea7b6038cd66d19c5eab466de7b346fdfe5e";
 const environment = "4cbfaa33-a322-4371-876c-fa8401da0bc1";
 const Event = Schema.Struct({
@@ -20,6 +19,7 @@ const scan = (key) =>
   Effect.tryPromise({
     try: () =>
       new Promise((resolve, reject) => {
+        const config = readConfig();
         if (NodeFS.readFileSync(config.environmentFile, "utf8").trim() !== environment) {
           reject(new Error("The inbox workflow belongs to a different T3 environment."));
           return;
@@ -67,6 +67,7 @@ const deliver = workflow(
     const pending = yield* step("still-actionable", { returns: Schema.Boolean }, scan(event.key));
     if (!pending)
       return yield* skip("The incident was already delivered or is no longer actionable.");
+    const config = readConfig();
     yield* agent("notify-owner", {
       thread: { threadId: owner },
       brief:
