@@ -73,6 +73,24 @@ class InboxTest(unittest.TestCase):
             saved['claim'] = {'run': '43'}
             self.assertEqual(module.scan(), [])
 
+    def test_scan_caches_main_head_across_multiple_decisions(self):
+        spec = importlib.util.spec_from_file_location('detector', ROOT / 'upstream-inbox.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        first_id, second_id = 'd' * 64, 'e' * 64
+        pins = {'target': 'refs/heads/main', 'base': self.base}
+        saved = {'pins': pins, 'status': 'awaiting-answer', 'deliveries': [], 'claim': None,
+                 'presentation': [{'question': 'Preserve existing preferences?'}]}
+        notice = {'incident': 'a' * 64, 'state': 'failed', 'receipt': {'state': 'failed'},
+                  'record': {'pins': pins, 'run': '42',
+                             'decisions': [module.decision.PREFIX + first_id, module.decision.PREFIX + second_id]}}
+        with patch.object(module.state, 'notices', return_value=[notice]), \
+             patch.object(module.decision, 'load', return_value=('head', saved)), \
+             patch.object(module.state, 'git', return_value=SimpleNamespace(stdout=f'{self.base}\trefs/heads/main')) as git_call:
+            events = module.scan()
+        self.assertEqual({item['decision'] for item in events}, {first_id, second_id})
+        self.assertEqual(git_call.call_count, 1)
+
     def test_new_question_is_not_hidden_by_an_incident_receipt(self):
         self.state('finalize')
         first = self.scan()[0]

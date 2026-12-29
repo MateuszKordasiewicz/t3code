@@ -285,6 +285,148 @@ class StateTest(unittest.TestCase):
                 self.assertIn(f"Hosted {stage} job failed", detail["cause"])
                 self.assertNotIn("dependency-lockfile", detail["cause"])
 
+    def test_notices_bulk_fetches_runs_and_receipts_in_one_round_trip(self):
+        self.assertNotEqual(self.state("finalize", UPSTREAM_COMMIT=self.base).returncode, 0)
+        self.assertNotEqual(self.state("finalize", BUILD_BUILDID="43").returncode, 0)
+        self.assertNotEqual(self.state("finalize", BUILD_BUILDID="44").returncode, 0)
+        self.git("fetch", "-q", "origin", PREFIX + "runs/42")
+        first_incident = self.module.key(json.loads(self.git("show", "FETCH_HEAD:record.json"))["pins"])
+        self.success(self.state("ack", first_incident, "failed", "visible-first"))
+        self.git("fetch", "-q", "origin", PREFIX + "runs/43")
+        second_incident = self.module.key(json.loads(self.git("show", "FETCH_HEAD:record.json"))["pins"])
+        self.success(self.state("ack", second_incident, "failed", "visible-second"))
+
+        fresh = self.root / "bulk-reader"
+        self.git("init", "-q", str(fresh))
+        self.repo = fresh
+        self.git("remote", "add", "origin", self.origin.as_uri())
+
+        previous_cwd = Path.cwd()
+        self.addCleanup(os.chdir, previous_cwd)
+        os.chdir(fresh)
+        with patch.object(self.module, "git", wraps=self.module.git) as calls:
+            notices = self.module.notices(include_receipted=True)
+
+        self.assertEqual({notice["record"]["run"]: notice["receipt"]["messageId"] for notice in notices},
+                         {"42": "visible-first", "44": "visible-second"})
+        control_ls = [call for call in calls.call_args_list
+                      if call.args[:2] == ("ls-remote", "origin") and any(PREFIX in arg for arg in call.args[2:])]
+        self.assertEqual(len(control_ls), 1)
+        self.assertEqual(control_ls[0].args, ("ls-remote", "origin", PREFIX + "runs/*", PREFIX + "receipts/*"))
+
+        fetches = [call for call in calls.call_args_list if call.args[0] == "fetch"]
+        bulk_fetches = [call for call in fetches if "--no-filter" in call.args]
+        self.assertEqual(len(bulk_fetches), 1)
+        self.assertIn("--stdin", bulk_fetches[0].args)
+        self.assertNotIn("--depth=1", bulk_fetches[0].args)
+        fetched_lines = bulk_fetches[0].kwargs["data"].splitlines()
+        self.assertEqual(len(fetched_lines), 5)
+        self.assertTrue(all(":" not in line for line in fetched_lines))
+        per_ref_fetches = [call for call in fetches
+                           if call is not bulk_fetches[0] and any(PREFIX in arg for arg in call.args)]
+        self.assertEqual(per_ref_fetches, [])
+
+    def test_notices_bulk_fetch_in_partial_clone_avoids_lazy_fetches(self):
+        self.assertNotEqual(self.state("finalize", UPSTREAM_COMMIT=self.base).returncode, 0)
+        self.git("fetch", "-q", "origin", PREFIX + "runs/42")
+        first_incident = self.module.key(json.loads(self.git("show", "FETCH_HEAD:record.json"))["pins"])
+        self.success(self.state("ack", first_incident, "failed", "visible-first"))
+        self.assertNotEqual(self.state("finalize", BUILD_BUILDID="43").returncode, 0)
+        second = next(item for item in json.loads(self.success(self.state("inbox"))) if item["record"]["run"] == "43")
+        self.success(self.state("ack", second["incident"], "failed", "visible-second"))
+        target_blob = self.git("rev-parse", "main:file").strip()
+        self.git("config", "--file", str(self.origin / "config"), "uploadpack.allowFilter", "true")
+
+        partial = self.root / "partial-reader"
+        self.git("init", "-q", str(partial))
+        self.repo = partial
+        self.git("remote", "add", "origin", self.origin.as_uri())
+        self.git("fetch", "--no-tags", "--filter=tree:0", "origin", "refs/heads/main")
+        self.assertEqual(self.git("config", "--local", "remote.origin.partialclonefilter").strip(), "tree:0")
+
+        trace = self.root / "lazy-trace.log"
+        real_git = self.module.git
+
+        def traced_git(*args, **kwargs):
+            if args[0] in {"cat-file", "show"} or args[:2] == ("--no-lazy-fetch", "cat-file"):
+                with patch.dict(os.environ, {"GIT_TRACE_PACKET": str(trace)}):
+                    return real_git(*args, **kwargs)
+            return real_git(*args, **kwargs)
+
+        previous_cwd = Path.cwd()
+        self.addCleanup(os.chdir, previous_cwd)
+        os.chdir(partial)
+        with patch.object(self.module, "git", side_effect=traced_git):
+            notices = self.module.notices(include_receipted=True)
+
+        self.assertEqual({item["record"]["run"]: item["state"] for item in notices},
+                         {"42": "recovered", "43": "failed"})
+        self.assertEqual(trace.read_text() if trace.exists() else "", "")
+        objects = self.git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)").splitlines()
+        self.assertNotIn(target_blob, objects)
+
+    def test_notices_falls_back_to_read_when_ref_moves_after_ls_remote(self):
+        self.assertNotEqual(self.state("finalize").returncode, 0)
+        notice = json.loads(self.success(self.state("inbox")))[0]
+        self.success(self.state("ack", notice["incident"], "failed", "visible-before"))
+
+        fresh = self.root / "race-reader"
+        self.git("init", "-q", str(fresh))
+        self.git("-C", str(fresh), "remote", "add", "origin", self.origin.as_uri())
+
+        real_git = self.module.git
+        raced = False
+
+        def racing_git(*args, **kwargs):
+            nonlocal raced
+            if not raced and args[0] == "fetch" and "--no-filter" in args:
+                raced = True
+                # Replace the receipt ref with a new non-ancestor commit between ls-remote and bulk fetch.
+                payload = json.dumps({"state": "recovered", "messageId": "visible-after"}, sort_keys=True) + "\n"
+                blob = subprocess.check_output(["git", "hash-object", "-w", "--stdin"], cwd=self.repo, input=payload, text=True).strip()
+                tree = subprocess.check_output(["git", "mktree"], cwd=self.repo, input=f"100644 blob {blob}\trecord.json\n", text=True).strip()
+                commit = subprocess.check_output(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+                                                  "commit-tree", tree, "-m", "race"], cwd=self.repo, text=True).strip()
+                self.git("push", "-q", "--force", "origin", f"{commit}:{PREFIX}receipts/{notice['incident']}")
+            return real_git(*args, **kwargs)
+
+        previous_cwd = Path.cwd()
+        self.addCleanup(os.chdir, previous_cwd)
+        os.chdir(fresh)
+        with patch.object(self.module, "git", side_effect=racing_git) as calls:
+            notices = self.module.notices(include_receipted=True)
+
+        self.assertEqual(notices[0]["receipt"]["messageId"], "visible-after")
+        fallback_fetches = [call for call in calls.call_args_list
+                            if call.args[:3] == ("fetch", "--no-tags", "origin")
+                            and call.args[-1] == PREFIX + "receipts/" + notice["incident"]]
+        self.assertEqual(len(fallback_fetches), 1)
+
+    def test_notices_handles_empty_receipts_and_empty_control_refs(self):
+        fresh = self.root / "empty-reader"
+        self.git("init", "-q", str(fresh))
+        self.git("-C", str(fresh), "remote", "add", "origin", self.origin.as_uri())
+
+        previous_cwd = Path.cwd()
+        self.addCleanup(os.chdir, previous_cwd)
+        os.chdir(fresh)
+        with patch.object(self.module, "git", wraps=self.module.git) as calls:
+            self.assertEqual(self.module.notices(), [])
+        self.assertEqual([call for call in calls.call_args_list if call.args[0] == "fetch"], [])
+
+        os.chdir(self.repo)
+        self.assertNotEqual(self.state("finalize", UPSTREAM_COMMIT=self.base).returncode, 0)
+        self.assertNotEqual(self.state("finalize", BUILD_BUILDID="43").returncode, 0)
+        os.chdir(fresh)
+        with patch.object(self.module, "git", wraps=self.module.git) as calls:
+            notices = self.module.notices()
+
+        self.assertEqual({item["record"]["run"] for item in notices}, {"43"})
+        bulk_fetches = [call for call in calls.call_args_list if call.args[0] == "fetch" and "--no-filter" in call.args]
+        self.assertEqual(len(bulk_fetches), 1)
+        fetched_lines = bulk_fetches[0].kwargs["data"].splitlines()
+        self.assertEqual(sorted(fetched_lines), [PREFIX + "runs/42", PREFIX + "runs/43"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

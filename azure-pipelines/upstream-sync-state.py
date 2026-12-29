@@ -39,6 +39,14 @@ def checked(value, pattern):
     return value
 
 
+def _read_record(ref, head):
+    head = checked(head, SHA)
+    size = int(git("cat-file", "-s", f"{head}:record.json").stdout)
+    if not 0 < size <= (65536 if ref.startswith(PREFIX + "decisions/") else 32768):
+        raise ValueError("Invalid durable sync record size.")
+    return json.loads(git("show", f"{head}:record.json").stdout)
+
+
 def read(ref):
     checked(ref, re.escape(PREFIX) + r"(repairs/[0-9a-f]{64}|runs/[1-9][0-9]*|reports/[1-9][0-9]*/[A-Za-z0-9_-]+|receipts/[0-9a-f]{64}|decisions/[0-9a-f]{64}|question-bindings/[0-9a-f]{64})")
     remote = git("ls-remote", "origin", ref).stdout.strip()
@@ -46,10 +54,7 @@ def read(ref):
         return None, None
     head = checked(remote.split()[0], SHA)
     git("fetch", "--no-tags", "origin", ref)
-    size = int(git("cat-file", "-s", f"{head}:record.json").stdout)
-    if not 0 < size <= (65536 if ref.startswith(PREFIX + "decisions/") else 32768):
-        raise ValueError("Invalid durable sync record size.")
-    return head, json.loads(git("show", f"{head}:record.json").stdout)
+    return head, _read_record(ref, head)
 
 
 def write(ref, record, previous=None, parents=()):
@@ -211,12 +216,32 @@ def finalize():
         raise RuntimeError("Upstream sync stopped. Durable failure evidence is available at the run link.")
 
 
+def _read_prefetched(ref, head):
+    if git("--no-lazy-fetch", "cat-file", "-e", f"{head}:record.json", check=False).returncode == 0:
+        return _read_record(ref, head)
+    return read(ref)[1]
+
+
 def notices(target=None, include_receipted=False):
-    refs = git("ls-remote", "origin", PREFIX + "runs/*").stdout.splitlines()
+    run_refs = {}
+    receipt_refs = {}
+    for line in git("ls-remote", "origin", PREFIX + "runs/*", PREFIX + "receipts/*").stdout.splitlines():
+        head, ref = line.split("\t", 1)
+        head = checked(head, SHA)
+        if ref.startswith(PREFIX + "runs/"):
+            run_refs[checked(ref, re.escape(PREFIX) + r"runs/[1-9][0-9]*")] = head
+        elif ref.startswith(PREFIX + "receipts/"):
+            receipt_refs[checked(ref, re.escape(PREFIX) + r"receipts/[0-9a-f]{64}")] = head
+        else:
+            raise ValueError("Invalid durable sync identity.")
+    if not run_refs:
+        return []
+    fetch_refs = [*run_refs, *receipt_refs]
+    git("fetch", "--no-tags", "--no-filter", "--stdin", "origin", data="\n".join(fetch_refs) + "\n")
     latest = {}
-    for line in refs:
-        _, record = read(line.split()[1])
-        if record["state"] == "no-candidate" or (target and record["target"] != target):
+    for ref, head in run_refs.items():
+        record = _read_prefetched(ref, head)
+        if not record or record["state"] == "no-candidate" or (target and record["target"] != target):
             continue
         incident = key(record["pins"] or {"target": record["target"], "run": record["run"]})
         if incident not in latest or int(record["run"]) > int(latest[incident]["run"]):
@@ -227,19 +252,20 @@ def notices(target=None, include_receipted=False):
         state = record["state"]
         pins = record["pins"]
         if pins:
-            target = pins["target"]
-            if target not in targets:
-                targets[target] = None
-                if git("ls-remote", "origin", target).stdout.strip():
+            pin_target = pins["target"]
+            if pin_target not in targets:
+                targets[pin_target] = None
+                if git("ls-remote", "origin", pin_target).stdout.strip():
                     history = ["--unshallow"] if git("rev-parse", "--is-shallow-repository").stdout.strip() == "true" else []
                     # Ancestry needs every commit, but no file trees or blobs from this large repository.
-                    fetched = git("fetch", "--no-tags", "--filter=tree:0", *history, "origin", target, check=False)
+                    fetched = git("fetch", "--no-tags", "--filter=tree:0", *history, "origin", pin_target, check=False)
                     if fetched.returncode == 0:
-                        # Receipt reads replace FETCH_HEAD; keep this scan's target commit.
-                        targets[target] = checked(git("rev-parse", "FETCH_HEAD").stdout.strip(), SHA)
-            if targets[target] and git("merge-base", "--is-ancestor", pins["upstream"], targets[target], check=False).returncode == 0:
+                        # Keep this scan's target commit across any fallback receipt reads.
+                        targets[pin_target] = checked(git("rev-parse", "FETCH_HEAD").stdout.strip(), SHA)
+            if targets[pin_target] and git("merge-base", "--is-ancestor", pins["upstream"], targets[pin_target], check=False).returncode == 0:
                 state = "recovered"
-        _, receipt = read(PREFIX + "receipts/" + incident)
+        receipt_ref = PREFIX + "receipts/" + incident
+        receipt = _read_prefetched(receipt_ref, receipt_refs[receipt_ref]) if receipt_ref in receipt_refs else None
         if receipt and receipt["state"] == state and not include_receipted:
             continue
         # A routine successful candidate needs no alert unless a failure was reported.
