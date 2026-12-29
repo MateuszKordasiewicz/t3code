@@ -7,6 +7,21 @@ steps:
   - checkout: self
     fetchDepth: 1
     fetchTags: false
+  - bash: |
+      set -euo pipefail
+      echo "Root disk usage before reclaiming unused hosted SDKs:"
+      df -h /
+      sudo rm -rf \
+        /usr/local/lib/android \
+        /usr/share/dotnet \
+        /opt/ghc \
+        /usr/local/.ghcup \
+        /usr/share/swift \
+        /opt/hostedtoolcache/CodeQL \
+        /usr/local/share/boost
+      echo "Root disk usage after reclaiming unused hosted SDKs:"
+      df -h /
+    displayName: Reclaim hosted runner disk space for isolated validation
   - bash: bash azure-pipelines/upstream-sync.sh fetch-candidate
     displayName: Fetch the exact candidate without checking it out
     env:
@@ -26,6 +41,7 @@ steps:
       T3_SOURCE_COMMIT: $(candidateCommit)
       T3_SOURCE_REF: $(candidateRef)
       T3_CANDIDATE_GIT_DIR: $(Agent.TempDirectory)/upstream-sync-candidate.git
+      T3_CLEANUP_CANDIDATE_GIT_DIR: "true"
       T3_REPORT_CANDIDATE_FAILURE: ${{ parameters.reportCandidateFailure }}
       T3_RUN_NUMBER: $(runNumber)
   - publish: $(Build.ArtifactStagingDirectory)/t3-linux-server

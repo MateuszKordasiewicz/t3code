@@ -226,6 +226,13 @@ validate_candidate() {
 
   tar -C "$T3_CANDIDATE_GIT_DIR" -cf - . |
     run_logged docker_host exec -i "$build_container" /usr/bin/tar -xf - -C /work/source/.git
+  local cleanup_candidate_git=${T3_CLEANUP_CANDIDATE_GIT_DIR:-false}
+  if [[ "${cleanup_candidate_git,,}" == true ]]; then
+    local candidate_git_dir
+    candidate_git_dir=$(realpath -e -- "$T3_CANDIDATE_GIT_DIR")
+    [[ "$candidate_git_dir" != / && -f "$candidate_git_dir/HEAD" && -d "$candidate_git_dir/objects" ]]
+    rm -rf -- "$candidate_git_dir"
+  fi
   run_logged docker_host exec -w /work/source "$build_container" /usr/bin/git config core.bare false
   run_logged docker_host exec -w /work/source "$build_container" /usr/bin/git reset --hard "$T3_SOURCE_COMMIT"
   run_logged candidate_stage bootstrap
